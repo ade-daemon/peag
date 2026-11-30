@@ -242,14 +242,21 @@ peag stop                # Stop PEAG
 |--------|----------|-------------|
 | GET | `/health` | Health check |
 | GET | `/api/tags` | List available models |
+| GET | `/api/version` | Ollama-compatible version info |
 | POST | `/v1/chat/completions` | OpenAI-compatible chat |
 | POST | `/v1/chat/completions/auto` | Auto-routed chat |
 | GET | `/v1/agents` | List all agents |
 | POST | `/v1/agents/build` | Create agent from description |
+| GET | `/v1/agents/{name}` | Get agent details |
+| PUT | `/v1/agents/{name}` | Update an agent's spec |
 | POST | `/v1/agents/{name}/run` | Run an agent |
 | DELETE | `/v1/agents/{name}` | Delete an agent |
 | GET | `/v1/tools` | List available tools |
+| POST | `/v1/tools` | Register a custom tool |
+| GET | `/v1/tools/{name}` | Get tool details and model assignment |
+| DELETE | `/v1/tools/{name}` | Delete a custom tool (built-ins are protected) |
 | PUT | `/v1/tools/{name}/assign` | Assign tool to model |
+| POST | `/v1/tools/assign-bulk` | Assign multiple tools at once |
 | GET | `/models/{name}/state` | Get model state |
 
 ---
