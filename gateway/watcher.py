@@ -36,8 +36,9 @@ def _get_all_model_configs() -> list[dict]:
         return []
 
 
-def _is_deployment_running_sync(model_name: str) -> bool:
-    """Check if a model deployment actually exists and has ready replicas.
+def _deployment_status_sync(model_name: str) -> str | None:
+    """Return "ready", "not_ready" or "missing" for a model's deployment,
+    or None if the cluster could not be queried (unknown — don't act on it).
     Synchronous — call via asyncio.to_thread to avoid blocking the event loop.
     """
     try:
@@ -46,30 +47,50 @@ def _is_deployment_running_sync(model_name: str) -> bool:
         dep = apps_v1.read_namespaced_deployment(
             name=f"peag-{model_name}", namespace=NAMESPACE
         )
-        return (dep.status.ready_replicas or 0) >= 1
+        return "ready" if (dep.status.ready_replicas or 0) >= 1 else "not_ready"
     except ApiException as e:
         if e.status == 404:
-            return False
+            return "missing"
         logger.error(f"Error checking deployment for {model_name}: {e}")
-        return False
+        return None
 
 
-async def _is_deployment_running(model_name: str) -> bool:
+async def _deployment_status(model_name: str) -> str | None:
     """Async wrapper — runs the blocking Kubernetes call in a thread pool."""
-    return await asyncio.to_thread(_is_deployment_running_sync, model_name)
+    return await asyncio.to_thread(_deployment_status_sync, model_name)
 
 
 async def _check_model(model_name: str, idle_ttl: int) -> None:
-    """Check a single model and scale it down if idle past TTL."""
+    """Reconcile a model's Redis state with its deployment, then scale it
+    down if it has been idle past its TTL."""
     state = get_state(model_name)
 
+    if state == ModelState.COLD:
+        return
+
+    status = await _deployment_status(model_name)
+    if status is None:
+        return
+
+    # Only wait_until_warm() promotes warming → warm, and it runs inside a
+    # request. If that request times out (e.g. a slow first model download),
+    # the model would sit in "warming" forever and never be scaled down —
+    # so reconcile it here once the pod is actually ready.
+    if state == ModelState.WARMING:
+        if status == "ready":
+            logger.info(f"{model_name} finished warming outside a request — marking warm")
+            set_state(model_name, ModelState.WARM)
+        elif status == "missing":
+            logger.warning(f"{model_name} state is warming but no deployment found — correcting to cold")
+            set_state(model_name, ModelState.COLD)
+        return
+
     # If Redis says warm but the pod is gone, correct the stale state
-    if state == ModelState.WARM and not await _is_deployment_running(model_name):
-        logger.warning(f"{model_name} state is warm but no deployment found — correcting to cold")
+    if state == ModelState.WARM and status != "ready":
+        logger.warning(f"{model_name} state is warm but deployment is {status} — correcting to cold")
         set_state(model_name, ModelState.COLD)
         return
 
-    # Only act on warm models — cold/warming models are not running
     if state != ModelState.WARM:
         return
 

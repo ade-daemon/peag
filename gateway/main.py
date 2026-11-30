@@ -237,9 +237,12 @@ async def api_tags():
         spec = mc.get("spec", {})
         name = mc["metadata"]["name"]
         model_id = spec.get("modelName", name)
+        # Ollama names are "name:tag"; only default the tag when there isn't one
+        # (otherwise "qwen2.5:1.5b" would be listed as "qwen2.5:1.5b:latest").
+        tagged = model_id if ":" in model_id else f"{model_id}:latest"
         models.append({
-            "name": f"{model_id}:latest",
-            "model": f"{model_id}:latest",
+            "name": tagged,
+            "model": tagged,
             "modified_at": "2026-01-01T00:00:00Z",
             "size": 0,
             "digest": "",
@@ -353,20 +356,31 @@ async def _proxy_request(model_name: str, body: dict, request: Request):
     target = f"{model_url(model_name)}/v1/chat/completions"
     streaming = body.get("stream", False)
 
-    async with httpx.AsyncClient(timeout=120.0) as http:
-        if streaming:
-            async def stream_response():
+    # Clients address models by ModelConfig name ("fast"); the backend only
+    # knows the underlying model ("tinyllama"), so translate before forwarding.
+    if body.get("model") == model_name:
+        mc_spec = _get_model_config(model_name)
+        if mc_spec and mc_spec.get("modelName"):
+            body = {**body, "model": mc_spec["modelName"]}
+
+    if streaming:
+        # The client must live inside the generator: StreamingResponse consumes
+        # it after this function returns, so a context-managed client opened
+        # here would already be closed.
+        async def stream_response():
+            async with httpx.AsyncClient(timeout=120.0) as http:
                 async with http.stream("POST", target, json=body) as resp:
                     async for chunk in resp.aiter_bytes():
                         yield chunk
 
-            return StreamingResponse(
-                stream_response(),
-                media_type="text/event-stream",
-            )
-        else:
-            resp = await http.post(target, json=body)
-            return JSONResponse(content=resp.json(), status_code=resp.status_code)
+        return StreamingResponse(
+            stream_response(),
+            media_type="text/event-stream",
+        )
+
+    async with httpx.AsyncClient(timeout=120.0) as http:
+        resp = await http.post(target, json=body)
+        return JSONResponse(content=resp.json(), status_code=resp.status_code)
 
 
 # ── Start idle watcher and agent scheduler as background tasks on startup ───
