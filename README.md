@@ -39,42 +39,70 @@ No idle compute. No wasted GPU hours. No paying for a model that's just sitting 
 
 ## Install
 
+On an Ubuntu or Debian machine:
+
 ```bash
-curl -fsSL https://peag.io/install | bash
+curl -fsSL https://raw.githubusercontent.com/ade-daemon/peag/main/install.sh | sudo bash
 ```
 
-The installer will:
-- Install k3s (lightweight Kubernetes)
-- Ask which AI models you want (19 options)
-- Pull selected models
-- Start Open WebUI (chat interface)
-- Start PEAG Agent Studio
-- Give you a URL to share with your team
+The installer:
+- Installs k3s (lightweight Kubernetes)
+- Asks which model to use for the **fast** tier and the **smart** tier
+- Deploys the gateway, Open WebUI, Agent Studio, Redis and the code sandbox
+- Generates API keys
+- Downloads both models, so the first request doesn't wait for them
+- Installs the `peag` CLI and prints the URLs to share with your team
+
+| Service | URL |
+|---------|-----|
+| Open WebUI (chat) | `http://<server-ip>:30000` |
+| Agent Studio | `http://<server-ip>:30080` |
+| Gateway API | `http://<server-ip>:30800` |
+
+Re-running the installer is safe: it keeps your API keys, data and downloaded models.
+
+### Options
+
+Set these as environment variables before `bash` (e.g. `... | sudo PEAG_YES=1 bash`):
+
+| Variable | Effect |
+|----------|--------|
+| `PEAG_FAST_MODEL`, `PEAG_SMART_MODEL` | Pick the models without being asked (any [Ollama model](https://ollama.com/library)) |
+| `PEAG_YES=1` | Don't ask anything; use the defaults |
+| `PEAG_K3S_DATA_DIR` | Where k3s stores images and volumes (default `/var/lib/rancher/k3s`) |
+| `PEAG_USE_EXISTING_CLUSTER=1` | Skip k3s and install into the current `kubectl` context |
+| `PEAG_GATEWAY_IMAGE` | Run a different gateway image, e.g. a pinned `sha-` tag |
+| `PEAG_REF` | Install manifests from another branch or tag |
+
+Run from a checkout (`sudo ./install.sh`), the installer uses the local manifests instead of GitHub's.
 
 ### Requirements
 
 - Ubuntu 20.04+ or Debian 11+
 - 8GB+ RAM (16GB recommended)
 - 20GB+ free disk space
-- GPU optional (NVIDIA recommended for large models)
+- GPU optional. To use an NVIDIA GPU, install the
+  [NVIDIA device plugin](https://github.com/NVIDIA/k8s-device-plugin) so Kubernetes can schedule it;
+  the installer then runs the smart model on the GPU. Without it, both models run on the CPU.
 
 ---
 
 ## Models
 
-Choose at install time. Pull more anytime with `peag pull <model>`.
+PEAG runs two model tiers. Task intelligence sends simple requests to **fast** and
+harder ones (and agents) to **smart**. Each tier starts when a request needs it
+and scales to zero when idle.
 
-| Model | Size | Hardware | Best for |
-|-------|------|----------|----------|
-| TinyLlama 1B | 637MB | CPU | Basic Q&A, very fast |
-| Phi-3 Mini | 2.2GB | CPU | Smart, efficient — recommended |
-| Gemma2 2B | 1.6GB | CPU | Google's compact model |
-| Llama 3.2 8B | 4.7GB | GPU | High quality — recommended |
-| Mistral 7B | 4.1GB | GPU | Excellent reasoning and code |
-| DeepSeek-Coder 6.7B | 3.8GB | GPU | Best open source code model |
-| DeepSeek-R1 7B | 4.7GB | GPU | Strong reasoning |
-| Llama 3.1 70B | 40GB | GPU | Near GPT-4 quality |
-| + 11 more | — | — | See installer for full list |
+| Tier | Default | Other choices in the installer |
+|------|---------|--------------------------------|
+| fast | Qwen2.5 1.5B | Gemma2 2B, Llama 3.2 3B, Phi-3 Mini, SmolLM2, TinyLlama |
+| smart | Llama 3.1 8B (Llama 3.2 3B on CPU-only machines under 16GB) | Qwen2.5 7B, Mistral 7B, DeepSeek-R1 7B, Qwen2.5-Coder 7B, Gemma2 9B, Llama 3.1 70B |
+
+Any model from the [Ollama library](https://ollama.com/library) works. Switch anytime:
+
+```bash
+peag set-model smart mistral:7b
+```
 
 ---
 
@@ -119,7 +147,7 @@ Choose at install time. Pull more anytime with `peag pull <model>`.
 
 **Agent Scheduler** — background loop that fires scheduled agents based on cron expressions and delivers output to Slack, email, or webhook.
 
-**KEDA ScaledObjects** — reactive scaling based on request queue depth. Pods scale up under load and back to zero when idle.
+**KEDA ScaledObjects** (optional, not installed by default) — reactive scaling based on request queue depth. Without KEDA, the gateway still starts models on demand and scales them to zero when idle.
 
 **Persistent Volume** — model weights are stored on a PVC so cold starts load from local disk in seconds rather than re-downloading from the internet.
 
@@ -173,7 +201,7 @@ kubectl apply -f researcher-agent.yaml
 ### Run an agent
 
 ```bash
-curl -X POST http://your-peag:8000/v1/agents/researcher/run \
+curl -X POST http://your-peag:30800/v1/agents/researcher/run \
   -H "Authorization: Bearer $PEAG_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"message": "What are the latest developments in private AI?"}'
@@ -190,7 +218,7 @@ The installer generates two keys: an admin key and one Open WebUI uses internall
 Get the admin key:
 
 ```bash
-export PEAG_API_KEY=$(kubectl get secret peag-auth -n ai -o jsonpath='{.data.api-keys}' | base64 -d | cut -d, -f1)
+export PEAG_API_KEY=$(peag key)
 ```
 
 To add or rotate keys, edit the comma-separated `api-keys` field of the `peag-auth`
@@ -205,13 +233,13 @@ PEAG works with any tool built for the OpenAI API. Use your PEAG API key whereve
 
 **Claude Code:**
 ```bash
-export ANTHROPIC_BASE_URL=http://your-peag:8000
+export ANTHROPIC_BASE_URL=http://your-peag:30800
 export ANTHROPIC_API_KEY=$PEAG_API_KEY
 claude
 ```
 
 **Cursor:**
-- Settings → Models → Override OpenAI Base URL → `http://your-peag:8000`, and set the OpenAI API key to your PEAG key
+- Settings → Models → Override OpenAI Base URL → `http://your-peag:30800`, and set the OpenAI API key to your PEAG key
 
 **Continue.dev:**
 ```json
@@ -219,7 +247,7 @@ claude
   "models": [{
     "provider": "openai",
     "model": "deepseek-coder",
-    "apiBase": "http://your-peag:8000",
+    "apiBase": "http://your-peag:30800",
     "apiKey": "<your PEAG API key>"
   }]
 }
@@ -231,7 +259,7 @@ import os
 from openai import OpenAI
 
 client = OpenAI(
-    base_url="http://your-peag:8000",
+    base_url="http://your-peag:30800",
     api_key=os.environ["PEAG_API_KEY"]
 )
 
@@ -246,12 +274,14 @@ response = client.chat.completions.create(
 ## PEAG CLI
 
 ```bash
-peag pull mistral        # Pull a new model
-peag pull codellama      # Pull code specialist
-peag list                # List installed models
-peag status              # Show running services
-peag start               # Start PEAG
-peag stop                # Stop PEAG
+peag status                         # Show running services and model tiers
+peag models                         # Show which model each tier uses
+peag set-model smart mistral:7b     # Switch a tier to another model (downloads it)
+peag download fast                  # Re-download a tier's model
+peag key                            # Print the admin API key
+peag urls                           # Print the web addresses
+peag start                          # Start PEAG
+peag stop                           # Stop PEAG
 ```
 
 ---

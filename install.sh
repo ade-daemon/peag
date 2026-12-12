@@ -1,10 +1,29 @@
 #!/bin/bash
-set -e
-
-# ─────────────────────────────────────────────
+#
 #  PEAG — Private Enterprise AI Gateway
-#  Installer v0.1.0
-# ─────────────────────────────────────────────
+#  Installer v0.2.0
+#
+#  Usage:
+#    curl -fsSL https://raw.githubusercontent.com/ade-daemon/peag/main/install.sh | sudo bash
+#
+#  Or from a checkout (uses the local manifests):
+#    sudo ./install.sh
+#
+#  Options (environment variables):
+#    PEAG_FAST_MODEL=qwen2.5:1.5b      model for the "fast" tier (skips the question)
+#    PEAG_SMART_MODEL=llama3.1:8b      model for the "smart" tier (skips the question)
+#    PEAG_YES=1                        don't ask anything; use defaults for unanswered questions
+#    PEAG_REF=main                     git branch or tag to install manifests from
+#    PEAG_GATEWAY_IMAGE=...            gateway image to run instead of ghcr.io/ade-daemon/peag-gateway:latest
+#    PEAG_K3S_DATA_DIR=/mnt/data/k3s   where k3s keeps images and volumes (default /var/lib/rancher/k3s)
+#    PEAG_USE_EXISTING_CLUSTER=1       skip k3s and install into the current kubectl context
+#
+set -eo pipefail
+
+VERSION="0.2.0"
+PEAG_REF="${PEAG_REF:-main}"
+PEAG_RAW="https://raw.githubusercontent.com/ade-daemon/peag/${PEAG_REF}"
+NS="ai"
 
 RED='\033[0;31m'
 GREEN='\033[0;32m'
@@ -13,6 +32,63 @@ YELLOW='\033[1;33m'
 CYAN='\033[0;36m'
 BOLD='\033[1m'
 NC='\033[0m'
+
+info()  { echo -e "${BLUE}$*${NC}"; }
+ok()    { echo -e "${GREEN}$*${NC}"; }
+warn()  { echo -e "${YELLOW}Warning: $*${NC}"; }
+die()   { echo -e "${RED}Error: $*${NC}" >&2; exit 1; }
+
+# Use the manifests next to this script when run from a checkout,
+# otherwise fetch them from GitHub. (Under `curl | bash` there is no script file.)
+SCRIPT_DIR=""
+if [ -n "${BASH_SOURCE[0]:-}" ] && [ -f "${BASH_SOURCE[0]}" ]; then
+  SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+fi
+if [ -n "$SCRIPT_DIR" ] && [ -d "$SCRIPT_DIR/k8s/crds" ]; then
+  SOURCE="$SCRIPT_DIR"
+else
+  SOURCE="$PEAG_RAW"
+fi
+
+# Path or URL of a file in the repo
+src() { echo "$SOURCE/$1"; }
+
+apply() { kubectl apply -f "$(src "$1")"; }
+
+# Prompt on the terminal, even when the script itself arrives on stdin (curl | bash).
+# ask VAR "question"  → VAR is left empty when there is no terminal or PEAG_YES=1.
+ask() {
+  local __var="$1" __reply=""
+  printf -v "$__var" '%s' ""
+  [ "${PEAG_YES:-}" = "1" ] && return 0
+  echo -e "$2"
+  if read -r __reply < /dev/tty 2>/dev/null; then
+    printf -v "$__var" '%s' "$__reply"
+  fi
+}
+
+# ── Model catalogue ──────────────────────────────────────────────────────────
+# Fields: ollama name | label | download size in GB | description
+FAST_OPTIONS=(
+  "qwen2.5:1.5b|Qwen2.5 1.5B|1.0|Quick and multilingual"
+  "gemma2:2b|Gemma2 2B|1.6|Google's compact model"
+  "llama3.2:3b|Llama 3.2 3B|2.0|Better answers, a little slower"
+  "phi3:mini|Phi-3 Mini 3.8B|2.2|Strong reasoning for its size"
+  "smollm2:1.7b|SmolLM2 1.7B|1.8|Tiny but capable"
+  "tinyllama|TinyLlama 1.1B|0.6|Fastest, basic Q&A only"
+)
+SMART_OPTIONS=(
+  "llama3.1:8b|Llama 3.1 8B|4.9|Best all-rounder"
+  "qwen2.5:7b|Qwen2.5 7B|4.7|Multilingual and code"
+  "mistral:7b|Mistral 7B|4.1|Reasoning and code"
+  "deepseek-r1:7b|DeepSeek-R1 7B|4.7|Step-by-step reasoning"
+  "qwen2.5-coder:7b|Qwen2.5-Coder 7B|4.7|Code specialist"
+  "gemma2:9b|Gemma2 9B|5.4|Google's larger model"
+  "llama3.2:3b|Llama 3.2 3B|2.0|Light: for CPU-only or 8GB machines"
+  "llama3.1:70b|Llama 3.1 70B|43|Near-frontier quality (48GB+ GPU)"
+)
+FAST_DEFAULT=1                    # qwen2.5:1.5b
+SMART_DEFAULT=1                   # llama3.1:8b; check_requirements may lower it to 7
 
 print_banner() {
   echo -e "${BLUE}"
@@ -23,350 +99,568 @@ print_banner() {
   echo "  ██║     ███████╗██║  ██║╚██████╔╝"
   echo "  ╚═╝     ╚══════╝╚═╝  ╚═╝ ╚═════╝ "
   echo -e "${NC}"
-  echo "  Private Enterprise AI Gateway"
-  echo "  Version 0.1.0"
+  echo "  Private Enterprise AI Gateway — installer v$VERSION"
   echo ""
   echo "  Your private AI — no cloud, no subscriptions, no data leaving your building."
   echo ""
 }
 
 check_requirements() {
-  echo -e "${BLUE}Checking system requirements...${NC}"
+  info "Checking system requirements..."
 
-  if [ ! -f /etc/os-release ]; then
-    echo -e "${RED}Error: Unsupported OS. PEAG requires Ubuntu or Debian.${NC}"
-    exit 1
+  if [ "${PEAG_USE_EXISTING_CLUSTER:-}" = "1" ]; then
+    command -v kubectl >/dev/null || die "PEAG_USE_EXISTING_CLUSTER=1 needs kubectl on the PATH."
+    kubectl cluster-info >/dev/null 2>&1 || die "kubectl cannot reach a cluster (context: $(kubectl config current-context 2>/dev/null || echo none))."
+    ok "Using existing cluster: $(kubectl config current-context)"
+  else
+    [ "$(id -u)" -eq 0 ] || die "Run the installer as root, e.g.: curl -fsSL $PEAG_RAW/install.sh | sudo bash"
+    command -v apt-get >/dev/null || die "Unsupported OS. PEAG requires Ubuntu or Debian."
   fi
 
   TOTAL_RAM=$(free -g | awk '/^Mem:/{print $2}')
   if [ "$TOTAL_RAM" -lt 8 ]; then
-    echo -e "${YELLOW}Warning: Less than 8GB RAM. Only small models will run reliably.${NC}"
+    warn "Less than 8GB RAM. Only small models will run reliably."
   else
-    echo -e "${GREEN}RAM: ${TOTAL_RAM}GB detected.${NC}"
+    ok "RAM: ${TOTAL_RAM}GB"
   fi
 
-  FREE_DISK=$(df -BG / | awk 'NR==2{print $4}' | tr -d 'G')
+  local data_dir="${PEAG_K3S_DATA_DIR:-/var/lib}"
+  mkdir -p "$data_dir" 2>/dev/null || true
+  FREE_DISK=$(df -BG "$data_dir" | awk 'NR==2{print $4}' | tr -d 'G')
   if [ "$FREE_DISK" -lt 20 ]; then
-    echo -e "${RED}Error: Less than 20GB free disk space. PEAG needs at least 20GB.${NC}"
-    exit 1
-  else
-    echo -e "${GREEN}Disk: ${FREE_DISK}GB free.${NC}"
+    die "Less than 20GB free on $data_dir. PEAG needs at least 20GB for images and models."
   fi
+  ok "Disk: ${FREE_DISK}GB free on $data_dir"
 
-  if command -v nvidia-smi &> /dev/null; then
+  HAS_GPU=false
+  if command -v nvidia-smi &> /dev/null && nvidia-smi >/dev/null 2>&1; then
     GPU_NAME=$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -1)
     GPU_VRAM=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader 2>/dev/null | head -1)
-    echo -e "${GREEN}GPU: $GPU_NAME ($GPU_VRAM VRAM)${NC}"
+    ok "GPU: $GPU_NAME ($GPU_VRAM)"
     HAS_GPU=true
   else
-    echo -e "${YELLOW}No GPU detected. Running CPU-only mode (slower inference).${NC}"
-    HAS_GPU=false
+    warn "No NVIDIA GPU detected. Models will run on the CPU (slower)."
   fi
 
-  echo -e "${GREEN}Requirements check passed.${NC}"
+  # Without a GPU, an 8B model on a small machine is too slow or won't fit
+  if [ "$HAS_GPU" = false ] && [ "$TOTAL_RAM" -lt 16 ]; then
+    SMART_DEFAULT=7               # llama3.2:3b
+  fi
+
   echo ""
 }
 
-install_dependencies() {
-  echo -e "${BLUE}Installing dependencies...${NC}"
-  apt-get update -qq
-  apt-get install -y -qq curl wget git jq
+# choose_model TIER DEFAULT_INDEX OPTIONS_ARRAY_NAME → sets CHOSEN_MODEL and CHOSEN_SIZE
+choose_model() {
+  local tier="$1" default="$2"
+  local -n options="$3"
+  local i=1 entry name label size desc reply
 
-  if ! command -v docker &> /dev/null; then
-    echo "Installing Docker..."
-    curl -fsSL https://get.docker.com | sh
-    usermod -aG docker $USER
-  fi
-
-  echo -e "${GREEN}Dependencies ready.${NC}"
-  echo ""
-}
-
-install_k3s() {
-  echo -e "${BLUE}Installing Kubernetes (k3s)...${NC}"
-
-  curl -sfL https://get.k3s.io | sh -s - \
-    --disable traefik \
-    --disable servicelb \
-    --write-kubeconfig-mode 644
-
-  sleep 10
-  until kubectl get nodes 2>/dev/null | grep -q "Ready"; do
-    echo "Waiting for cluster..."
-    sleep 3
+  for entry in "${options[@]}"; do
+    IFS='|' read -r name label size desc <<< "$entry"
+    local star=""
+    [ "$i" -eq "$default" ] && star="  ★ default"
+    printf "  [%d] %-18s %6sGB   %s%s\n" "$i" "$label" "$size" "$desc" "$star"
+    i=$((i + 1))
   done
+  echo ""
+  ask reply "  Pick a number, type any Ollama model name, or press Enter for the default:"
 
-  mkdir -p ~/.kube
-  cp /etc/rancher/k3s/k3s.yaml ~/.kube/config
-  chmod 600 ~/.kube/config
+  if [ -z "$reply" ]; then
+    reply="$default"
+  fi
+  if [[ "$reply" =~ ^[0-9]+$ ]]; then
+    if [ "$reply" -lt 1 ] || [ "$reply" -gt "${#options[@]}" ]; then
+      warn "No option $reply, using the default."
+      reply="$default"
+    fi
+    IFS='|' read -r CHOSEN_MODEL label CHOSEN_SIZE desc <<< "${options[$((reply - 1))]}"
+  else
+    CHOSEN_MODEL="$reply"
+    CHOSEN_SIZE=""                # unknown: resources fall back to the tier's defaults
+  fi
+  echo -e "  ${GREEN}✓${NC} $tier: $CHOSEN_MODEL"
+  echo ""
+}
 
-  echo -e "${GREEN}Kubernetes ready.${NC}"
+# Look up a model's download size in a catalogue, if it is listed
+catalogue_size() {
+  local model="$1" entry name label size desc
+  for entry in "${FAST_OPTIONS[@]}" "${SMART_OPTIONS[@]}"; do
+    IFS='|' read -r name label size desc <<< "$entry"
+    [ "$name" = "$model" ] && { echo "$size"; return; }
+  done
   echo ""
 }
 
 select_models() {
   echo -e "${BOLD}${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-  echo -e "${BOLD}  Select your AI models${NC}"
+  echo -e "${BOLD}  Choose your models${NC}"
   echo -e "${BOLD}${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
   echo ""
-  echo -e "${CYAN}  FAST MODELS — Run on CPU, quick responses, low RAM${NC}"
+  echo "  PEAG runs two models. Simple requests go to the fast one, harder"
+  echo "  ones (and agents) to the smart one. Each starts when it is needed"
+  echo "  and stops when idle. Change them later with: peag set-model"
   echo ""
-  echo "  [1]  TinyLlama 1B      637MB   Basic Q&A, extremely fast"
-  echo "  [2]  Phi-3 Mini 3.8B   2.2GB   Smart and efficient  ★ Recommended"
-  echo "  [3]  Gemma2 2B         1.6GB   Google's compact model, great quality"
-  echo "  [4]  Qwen2.5 1.5B      1.0GB   Excellent multilingual support"
-  echo "  [5]  SmolLM2 1.7B      1.0GB   Tiny but surprisingly capable"
-  echo ""
-  echo -e "${CYAN}  SMART MODELS — GPU recommended, high quality responses${NC}"
-  echo ""
-  echo "  [6]  Llama3.2 8B       4.7GB   Meta's best open model  ★ Recommended"
-  echo "  [7]  Mistral 7B        4.1GB   Excellent reasoning and code"
-  echo "  [8]  Gemma2 9B         5.4GB   Google's powerful model"
-  echo "  [9]  Qwen2.5 7B        4.4GB   Great for multilingual and code"
-  echo "  [10] DeepSeek-R1 7B    4.7GB   Strong reasoning model"
-  echo "  [11] Phi-4 Mini 14B    8.5GB   Microsoft's frontier small model"
-  echo ""
-  echo -e "${CYAN}  CODE MODELS — Optimised for software development${NC}"
-  echo ""
-  echo "  [12] CodeLlama 7B      3.8GB   Meta's code specialist"
-  echo "  [13] DeepSeek-Coder 6.7B 3.8GB Best open source code model"
-  echo "  [14] Qwen2.5-Coder 7B  4.4GB   Excellent code generation"
-  echo "  [15] StarCoder2 7B     4.0GB   Multi-language code model"
-  echo ""
-  echo -e "${CYAN}  LARGE MODELS — High end GPU required (16GB+ VRAM)${NC}"
-  echo ""
-  echo "  [16] Llama3.1 70B      40GB    Near GPT-4 quality"
-  echo "  [17] Mixtral 8x7B      26GB    Fast mixture-of-experts model"
-  echo "  [18] Qwen2.5 72B       41GB    Frontier open source model"
-  echo "  [19] DeepSeek-R1 70B   40GB    Top reasoning model"
-  echo ""
-  echo -e "${BLUE}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-  echo ""
-  echo "  Enter model numbers separated by spaces (e.g. 2 6 13):"
-  echo "  Or press Enter to install the recommended defaults (Phi-3 + Llama3.2):"
-  echo ""
-  read -r MODEL_SELECTION
 
-  # Default to recommended if nothing selected
-  if [ -z "$MODEL_SELECTION" ]; then
-    MODEL_SELECTION="2 6"
-    echo -e "${YELLOW}Installing recommended defaults: Phi-3 + Llama3.2${NC}"
+  if [ -n "${PEAG_FAST_MODEL:-}" ]; then
+    FAST_MODEL="$PEAG_FAST_MODEL"; FAST_SIZE="$(catalogue_size "$FAST_MODEL")"
+    echo -e "  ${GREEN}✓${NC} fast: $FAST_MODEL (from PEAG_FAST_MODEL)"
+  else
+    echo -e "${CYAN}  FAST model — quick answers, runs well on a CPU${NC}"
+    echo ""
+    choose_model fast "$FAST_DEFAULT" FAST_OPTIONS
+    FAST_MODEL="$CHOSEN_MODEL"; FAST_SIZE="$CHOSEN_SIZE"
   fi
 
-  SELECTED_MODELS=()
-  SELECTED_NAMES=()
-
-  for num in $MODEL_SELECTION; do
-    case $num in
-      1)  SELECTED_MODELS+=("tinyllama");          SELECTED_NAMES+=("TinyLlama 1B") ;;
-      2)  SELECTED_MODELS+=("phi3");               SELECTED_NAMES+=("Phi-3 Mini") ;;
-      3)  SELECTED_MODELS+=("gemma2:2b");          SELECTED_NAMES+=("Gemma2 2B") ;;
-      4)  SELECTED_MODELS+=("qwen2.5:1.5b");       SELECTED_NAMES+=("Qwen2.5 1.5B") ;;
-      5)  SELECTED_MODELS+=("smollm2");            SELECTED_NAMES+=("SmolLM2 1.7B") ;;
-      6)  SELECTED_MODELS+=("llama3.2");           SELECTED_NAMES+=("Llama3.2 8B") ;;
-      7)  SELECTED_MODELS+=("mistral");            SELECTED_NAMES+=("Mistral 7B") ;;
-      8)  SELECTED_MODELS+=("gemma2:9b");          SELECTED_NAMES+=("Gemma2 9B") ;;
-      9)  SELECTED_MODELS+=("qwen2.5:7b");         SELECTED_NAMES+=("Qwen2.5 7B") ;;
-      10) SELECTED_MODELS+=("deepseek-r1:7b");     SELECTED_NAMES+=("DeepSeek-R1 7B") ;;
-      11) SELECTED_MODELS+=("phi4-mini");          SELECTED_NAMES+=("Phi-4 Mini 14B") ;;
-      12) SELECTED_MODELS+=("codellama:7b");       SELECTED_NAMES+=("CodeLlama 7B") ;;
-      13) SELECTED_MODELS+=("deepseek-coder:6.7b"); SELECTED_NAMES+=("DeepSeek-Coder 6.7B") ;;
-      14) SELECTED_MODELS+=("qwen2.5-coder:7b");  SELECTED_NAMES+=("Qwen2.5-Coder 7B") ;;
-      15) SELECTED_MODELS+=("starcoder2:7b");      SELECTED_NAMES+=("StarCoder2 7B") ;;
-      16) SELECTED_MODELS+=("llama3.1:70b");       SELECTED_NAMES+=("Llama3.1 70B") ;;
-      17) SELECTED_MODELS+=("mixtral:8x7b");       SELECTED_NAMES+=("Mixtral 8x7B") ;;
-      18) SELECTED_MODELS+=("qwen2.5:72b");        SELECTED_NAMES+=("Qwen2.5 72B") ;;
-      19) SELECTED_MODELS+=("deepseek-r1:70b");    SELECTED_NAMES+=("DeepSeek-R1 70B") ;;
-      *)  echo -e "${YELLOW}Unknown option $num, skipping.${NC}" ;;
-    esac
-  done
-
-  if [ ${#SELECTED_MODELS[@]} -eq 0 ]; then
-    echo "No valid models selected. Installing Phi-3 as default."
-    SELECTED_MODELS=("phi3")
-    SELECTED_NAMES=("Phi-3 Mini")
+  if [ -n "${PEAG_SMART_MODEL:-}" ]; then
+    SMART_MODEL="$PEAG_SMART_MODEL"; SMART_SIZE="$(catalogue_size "$SMART_MODEL")"
+    echo -e "  ${GREEN}✓${NC} smart: $SMART_MODEL (from PEAG_SMART_MODEL)"
+  else
+    echo -e "${CYAN}  SMART model — better reasoning, a GPU makes it much faster${NC}"
+    echo ""
+    choose_model smart "$SMART_DEFAULT" SMART_OPTIONS
+    SMART_MODEL="$CHOSEN_MODEL"; SMART_SIZE="$CHOSEN_SIZE"
   fi
 
+  local total
+  total=$(awk -v a="${FAST_SIZE:-0}" -v b="${SMART_SIZE:-0}" 'BEGIN{printf "%.0f", a+b}')
   echo ""
-  echo -e "${GREEN}You selected:${NC}"
-  for name in "${SELECTED_NAMES[@]}"; do
-    echo -e "  ${GREEN}✓${NC} $name"
-  done
+  if [ "$FAST_SIZE" = "" ] || [ "$SMART_SIZE" = "" ]; then
+    echo -e "${YELLOW}Model download: at least ~${total}GB (a custom model's size is unknown)${NC}"
+  else
+    echo -e "${YELLOW}Model download: ~${total}GB, plus ~5GB of container images${NC}"
+  fi
   echo ""
 
-  # Calculate approximate disk usage
-  TOTAL_SIZE=0
-  for model in "${SELECTED_MODELS[@]}"; do
-    case $model in
-      tinyllama)    TOTAL_SIZE=$((TOTAL_SIZE + 1)) ;;
-      phi3)         TOTAL_SIZE=$((TOTAL_SIZE + 3)) ;;
-      gemma2:2b)    TOTAL_SIZE=$((TOTAL_SIZE + 2)) ;;
-      qwen2.5:1.5b) TOTAL_SIZE=$((TOTAL_SIZE + 1)) ;;
-      smollm2)      TOTAL_SIZE=$((TOTAL_SIZE + 1)) ;;
-      llama3.2)     TOTAL_SIZE=$((TOTAL_SIZE + 5)) ;;
-      mistral)      TOTAL_SIZE=$((TOTAL_SIZE + 5)) ;;
-      gemma2:9b)    TOTAL_SIZE=$((TOTAL_SIZE + 6)) ;;
-      qwen2.5:7b)   TOTAL_SIZE=$((TOTAL_SIZE + 5)) ;;
-      deepseek-r1:7b) TOTAL_SIZE=$((TOTAL_SIZE + 5)) ;;
-      phi4-mini)    TOTAL_SIZE=$((TOTAL_SIZE + 9)) ;;
-      codellama:7b) TOTAL_SIZE=$((TOTAL_SIZE + 4)) ;;
-      deepseek-coder:6.7b) TOTAL_SIZE=$((TOTAL_SIZE + 4)) ;;
-      qwen2.5-coder:7b) TOTAL_SIZE=$((TOTAL_SIZE + 5)) ;;
-      starcoder2:7b) TOTAL_SIZE=$((TOTAL_SIZE + 4)) ;;
-      llama3.1:70b) TOTAL_SIZE=$((TOTAL_SIZE + 41)) ;;
-      mixtral:8x7b) TOTAL_SIZE=$((TOTAL_SIZE + 27)) ;;
-      qwen2.5:72b)  TOTAL_SIZE=$((TOTAL_SIZE + 42)) ;;
-      deepseek-r1:70b) TOTAL_SIZE=$((TOTAL_SIZE + 41)) ;;
-    esac
-  done
-
-  echo -e "${YELLOW}Approximate download size: ~${TOTAL_SIZE}GB${NC}"
-  echo ""
-  echo "Proceed with installation? (y/n)"
-  read -r CONFIRM
-  if [ "$CONFIRM" != "y" ] && [ "$CONFIRM" != "Y" ]; then
+  local confirm
+  if [ "${PEAG_YES:-}" = "1" ]; then
+    confirm=y
+  else
+    ask confirm "Proceed with installation? (y/n)"
+    if [ -z "$confirm" ] && ! { : < /dev/tty; } 2>/dev/null; then
+      die "No terminal to answer on. Re-run with PEAG_YES=1 to accept the defaults."
+    fi
+  fi
+  if [ "$confirm" != "y" ] && [ "$confirm" != "Y" ]; then
     echo "Installation cancelled."
     exit 0
   fi
+  echo ""
+}
+
+install_dependencies() {
+  info "Installing dependencies..."
+  apt-get update -qq
+  apt-get install -y -qq curl ca-certificates >/dev/null
+  ok "Dependencies ready."
+  echo ""
+}
+
+install_k3s() {
+  info "Installing Kubernetes (k3s)..."
+
+  local node_type=cpu
+  [ "$HAS_GPU" = true ] && node_type=gpu
+
+  local k3s_args=(--disable traefik --disable servicelb --write-kubeconfig-mode 644
+                  --node-label "node-type=$node_type" --node-label "peag=true")
+  if [ -n "${PEAG_K3S_DATA_DIR:-}" ]; then
+    k3s_args+=(--data-dir "$PEAG_K3S_DATA_DIR")
+  fi
+
+  curl -sfL https://get.k3s.io | sh -s - "${k3s_args[@]}"
+
+  export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+  echo "Waiting for the cluster..."
+  until kubectl get nodes 2>/dev/null | grep -q " Ready"; do
+    sleep 3
+  done
+
+  ok "Kubernetes ready."
+  echo ""
+}
+
+# Memory for a model pod: download size + 1GB to load it, doubled for the limit
+model_resources() {
+  local size="$1" fallback_req="$2"
+  if [ -z "$size" ]; then
+    MEM_REQ="$fallback_req"
+  else
+    MEM_REQ=$(awk -v s="$size" 'BEGIN{r=int(s+1.999); print (r<2?2:r)}')
+  fi
+  MEM_LIM=$((MEM_REQ * 2))
+}
+
+# apply_modelconfig TIER MODEL SIZE HARDWARE
+apply_modelconfig() {
+  local tier="$1" model="$2" size="$3" hardware="$4"
+  local cpu_req cpu_lim ttl behaviour concurrency replicas gpu_limit=""
+
+  if [ "$tier" = fast ]; then
+    model_resources "$size" 2
+    cpu_req="500m"; cpu_lim="2"; ttl=600; behaviour=queue; concurrency=10; replicas=3
+  else
+    model_resources "$size" 6
+    cpu_req="1"; cpu_lim="4"; ttl=300; behaviour=sse; concurrency=3; replicas=2
+  fi
+  if [ "$hardware" = gpu ]; then
+    gpu_limit=$'\n      nvidia.com/gpu: "1"'
+  fi
+
+  # A different model needs a fresh pod; the gateway recreates it on the next request
+  local previous
+  previous=$(kubectl get modelconfig "$tier" -n $NS -o jsonpath='{.spec.modelName}' 2>/dev/null || true)
+  if [ -n "$previous" ] && [ "$previous" != "$model" ]; then
+    kubectl delete deployment,service "peag-$tier" -n $NS --ignore-not-found >/dev/null
+  fi
+
+  kubectl apply -f - <<EOF
+apiVersion: peag.io/v1alpha1
+kind: ModelConfig
+metadata:
+  name: $tier
+  namespace: $NS
+  labels:
+    app: peag
+spec:
+  modelName: "$model"
+  backend: ollama
+  hardware: $hardware
+  coldStartBehaviour: $behaviour
+  idleTTLSeconds: $ttl
+  resources:
+    requests:
+      cpu: "$cpu_req"
+      memory: "${MEM_REQ}Gi"
+    limits:
+      cpu: "$cpu_lim"
+      memory: "${MEM_LIM}Gi"$gpu_limit
+  maxConcurrentRequests: $concurrency
+  maxReplicas: $replicas
+EOF
 }
 
 install_peag() {
-  echo -e "${BLUE}Installing PEAG...${NC}"
+  info "Installing PEAG (manifests from $SOURCE)..."
 
-  PEAG_RAW="https://raw.githubusercontent.com/ade-daemon/peag/main"
-
-  kubectl apply -f $PEAG_RAW/k8s/namespaces/ai-namespace.yaml
+  apply k8s/namespaces/ai-namespace.yaml
 
   # API keys for the gateway: one admin key and one for Open WebUI.
   # Kept if they already exist, so re-running the installer does not rotate them.
-  if ! kubectl get secret peag-auth -n ai >/dev/null 2>&1; then
+  if ! kubectl get secret peag-auth -n $NS >/dev/null 2>&1; then
     ADMIN_KEY="peag-$(head -c 24 /dev/urandom | od -An -tx1 | tr -d " \n")"
     WEBUI_KEY="peag-$(head -c 24 /dev/urandom | od -An -tx1 | tr -d " \n")"
-    kubectl create secret generic peag-auth -n ai \
+    kubectl create secret generic peag-auth -n $NS \
       --from-literal=api-keys="$ADMIN_KEY,$WEBUI_KEY" \
       --from-literal=webui-key="$WEBUI_KEY"
   fi
 
+  # Custom resources: model tiers and agents
+  apply k8s/crds/modelconfig-crd.yaml
+  apply k8s/crds/agentconfig-crd.yaml
+  kubectl wait --for=condition=established --timeout=60s \
+    crd/modelconfigs.peag.io crd/agentconfigs.peag.io >/dev/null
+
+  # Storage for downloaded models and Open WebUI's data. PVC specs can't change
+  # after creation, so existing ones are left alone.
+  for pvc in ollama-models-fast ollama-models-smart open-webui-data; do
+    if kubectl get pvc "$pvc" -n $NS >/dev/null 2>&1; then
+      echo "persistentvolumeclaim/$pvc unchanged (exists)"
+    elif [ "$pvc" = open-webui-data ]; then
+      apply k8s/open-webui/open-webui-pvc.yaml
+    else
+      kubectl apply -f "$(src k8s/base/ollama-model-pvcs.yaml)" -l "model=${pvc#ollama-models-}"
+    fi
+  done
+
+  # Use a GPU only if Kubernetes can actually schedule one (needs the NVIDIA device plugin)
+  local k8s_gpus hardware=cpu
+  k8s_gpus=$(kubectl get nodes -o jsonpath='{range .items[*]}{.status.allocatable.nvidia\.com/gpu}{"\n"}{end}' \
+             | awk '{s+=$1} END{print s+0}')
+  if [ "$k8s_gpus" -gt 0 ]; then
+    hardware=gpu
+  elif [ "$HAS_GPU" = true ]; then
+    warn "This machine has a GPU, but Kubernetes can't use it yet (no NVIDIA device plugin)."
+    warn "The smart model will run on the CPU. See the README to enable the GPU."
+  fi
+  apply_modelconfig fast  "$FAST_MODEL"  "$FAST_SIZE"  cpu
+  apply_modelconfig smart "$SMART_MODEL" "$SMART_SIZE" "$hardware"
+
   # Isolated namespace where the code_runner tool executes untrusted code
-  kubectl apply -f $PEAG_RAW/k8s/sandbox/sandbox.yaml
-  kubectl apply -f $PEAG_RAW/k8s/crds/modelconfig-crd.yaml
-  kubectl apply -f $PEAG_RAW/k8s/redis/redis-deployment.yaml
-  kubectl apply -f $PEAG_RAW/k8s/redis/redis-service.yaml
-  kubectl apply -f $PEAG_RAW/k8s/gateway/gateway-rbac.yaml
-  kubectl apply -f $PEAG_RAW/k8s/gateway/gateway-deployment.yaml
-  kubectl apply -f $PEAG_RAW/k8s/gateway/gateway-service.yaml
-  kubectl apply -f $PEAG_RAW/k8s/open-webui/open-webui-deployment.yaml
-  kubectl apply -f $PEAG_RAW/k8s/open-webui/open-webui-service.yaml
+  apply k8s/sandbox/sandbox.yaml
 
-  echo "Waiting for PEAG to be ready..."
-  kubectl wait --for=condition=ready pod -l app=peag-gateway -n ai --timeout=120s
-  kubectl wait --for=condition=ready pod -l app=redis -n ai --timeout=60s
+  apply k8s/redis/redis-deployment.yaml
+  apply k8s/redis/redis-service.yaml
 
-  echo -e "${GREEN}PEAG installed.${NC}"
+  apply k8s/gateway/gateway-rbac.yaml
+  apply k8s/gateway/gateway-deployment.yaml
+  apply k8s/gateway/gateway-service.yaml
+  if [ -n "${PEAG_GATEWAY_IMAGE:-}" ]; then
+    kubectl patch deployment peag-gateway -n $NS --type=json -p "[
+      {\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/image\",\"value\":\"$PEAG_GATEWAY_IMAGE\"},
+      {\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/imagePullPolicy\",\"value\":\"IfNotPresent\"}]"
+  fi
+
+  # Agent Studio: the page goes in a ConfigMap that nginx serves
+  local html
+  html="$(mktemp)"
+  if [ -f "$SOURCE/agent-studio.html" ]; then
+    cp "$SOURCE/agent-studio.html" "$html"
+  else
+    curl -fsSL "$(src agent-studio.html)" -o "$html"
+  fi
+  kubectl create configmap agent-studio-html -n $NS --from-file=index.html="$html" \
+    --dry-run=client -o yaml | kubectl apply --server-side --force-conflicts -f -
+  rm -f "$html"
+  apply k8s/agent-studio/agent-studio.yaml
+
+  # The big images last: the node downloads images one at a time, so these
+  # would otherwise hold up the gateway and Agent Studio.
+  apply k8s/open-webui/open-webui-deployment.yaml
+  apply k8s/open-webui/open-webui-service.yaml
+  # Plain Ollama, for API calls that don't name one of the model tiers
+  apply k8s/ollama/ollama-deployment.yaml
+  apply k8s/ollama/ollama-service.yaml
+
+  echo ""
+  echo "Waiting for PEAG to start (the first run downloads several GB of images)..."
+  wait_for redis        900
+  wait_for peag-gateway 900
+  wait_for agent-studio 900
+  wait_for open-webui   2400
+  wait_for ollama       1800
+
+  if [ -n "$NOT_READY" ]; then
+    warn "Still starting:$NOT_READY. They will come up on their own; check with: peag status"
+  else
+    ok "PEAG installed."
+  fi
   echo ""
 }
 
-pull_models() {
-  echo -e "${BLUE}Pulling selected models (this may take a while)...${NC}"
-  echo ""
-
-  GATEWAY_POD=$(kubectl get pod -n ai -l app=peag-gateway -o jsonpath='{.items[0].metadata.name}')
-
-  for i in "${!SELECTED_MODELS[@]}"; do
-    model="${SELECTED_MODELS[$i]}"
-    name="${SELECTED_NAMES[$i]}"
-    echo -e "${BLUE}Pulling $name ($model)...${NC}"
-    kubectl exec -n ai $GATEWAY_POD -- ollama pull $model || \
-      echo -e "${YELLOW}Warning: Could not pull $model. You can pull it later with: peag pull $model${NC}"
-    echo -e "${GREEN}✓ $name ready${NC}"
-    echo ""
-  done
+# wait_for DEPLOYMENT SECONDS: wait until it is available. Not fatal, because a slow
+# image download only delays a component. (`kubectl rollout status` would give up
+# after the Deployment's 10-minute progress deadline, however long --timeout is.)
+NOT_READY=""
+wait_for() {
+  local deployment="$1" timeout="$2" start=$SECONDS
+  echo "  $deployment..."
+  if kubectl wait --for=condition=available "deployment/$deployment" -n $NS \
+       --timeout="${timeout}s" >/dev/null 2>&1; then
+    echo -e "  ${GREEN}✓${NC} $deployment ($(( SECONDS - start ))s)"
+  else
+    echo -e "  ${YELLOW}✗${NC} $deployment is not ready after ${timeout}s"
+    NOT_READY="$NOT_READY $deployment"
+  fi
 }
 
 install_cli() {
-  echo -e "${BLUE}Installing PEAG CLI...${NC}"
+  info "Installing the peag CLI..."
 
-  cat > /usr/local/bin/peag << 'CLISCRIPT'
+  CLI_DIR=/usr/local/bin
+  if [ ! -w "$CLI_DIR" ]; then
+    CLI_DIR="$HOME/.local/bin"
+    mkdir -p "$CLI_DIR"
+  fi
+
+  cat > "$CLI_DIR/peag" << 'CLISCRIPT'
 #!/bin/bash
-GATEWAY_POD=$(kubectl get pod -n ai -l app=peag-gateway -o jsonpath='{.items[0].metadata.name}' 2>/dev/null)
+# peag — manage a PEAG install
+set -eo pipefail
+NS=ai
+
+if [ -z "${KUBECONFIG:-}" ] && [ ! -f "$HOME/.kube/config" ] && [ -f /etc/rancher/k3s/k3s.yaml ]; then
+  export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+fi
+
+die() { echo "Error: $*" >&2; exit 1; }
+
+tier_arg() {
+  case "$1" in
+    fast|smart) ;;
+    *) die "The tier must be 'fast' or 'smart'." ;;
+  esac
+}
+
+node_ip() {
+  kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}'
+}
+
+# Download a tier's model into its volume, so the first request doesn't wait for it
+download() {
+  local tier="$1" model hardware pvc job
+  model=$(kubectl get modelconfig "$tier" -n $NS -o jsonpath='{.spec.modelName}') \
+    || die "No ModelConfig '$tier'."
+  hardware=$(kubectl get modelconfig "$tier" -n $NS -o jsonpath='{.spec.hardware}')
+  # Same choice of volume as the gateway makes for the model pod (scheduler.py)
+  pvc=ollama-models-fast
+  [ "$hardware" = gpu ] && pvc=ollama-models-smart
+  job="peag-download-$tier"
+
+  echo "Downloading $model for the $tier tier..."
+  kubectl delete job "$job" -n $NS --ignore-not-found >/dev/null
+  kubectl apply -f - >/dev/null <<EOF
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: $job
+  namespace: $NS
+  labels:
+    app: peag-download
+spec:
+  backoffLimit: 4
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels:
+        app: peag-download
+    spec:
+      restartPolicy: OnFailure
+      containers:
+        - name: ollama
+          image: ollama/ollama:latest
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - |
+              ollama serve >/dev/null 2>&1 &
+              until ollama list >/dev/null 2>&1; do sleep 1; done
+              ollama pull "\$0"
+            - "$model"
+          volumeMounts:
+            - name: models
+              mountPath: /root/.ollama
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: $pvc
+EOF
+
+  local start=$SECONDS succeeded failed minutes last_report=0
+  while true; do
+    succeeded=$(kubectl get job "$job" -n $NS -o jsonpath='{.status.succeeded}' 2>/dev/null || true)
+    failed=$(kubectl get job "$job" -n $NS -o jsonpath='{.status.conditions[?(@.type=="Failed")].status}' 2>/dev/null || true)
+    if [ "$succeeded" = "1" ]; then
+      echo "✓ $model downloaded ($(( (SECONDS - start) / 60 ))m)."
+      return 0
+    fi
+    if [ "$failed" = "True" ]; then
+      echo "Download of $model failed. Last log lines:" >&2
+      kubectl logs "job/$job" -n $NS --tail=5 2>/dev/null | tr '\r' '\n' | tail -5 >&2
+      echo "Check the model name at https://ollama.com/library, then: peag download $tier" >&2
+      return 1
+    fi
+    sleep 15
+    minutes=$(( (SECONDS - start) / 60 ))
+    if [ "$minutes" -gt "$last_report" ]; then
+      echo "  ...still downloading $model (${minutes}m)"
+      last_report=$minutes
+    fi
+  done
+}
 
 case "$1" in
-  pull)
-    if [ -z "$2" ]; then
-      echo "Usage: peag pull <model>"
-      echo "Example: peag pull mistral"
-      exit 1
-    fi
-    echo "Pulling $2..."
-    kubectl exec -n ai $GATEWAY_POD -- ollama pull $2
-    echo "Done. $2 is ready."
-    ;;
-  list)
-    echo "Available models:"
-    kubectl exec -n ai $GATEWAY_POD -- ollama list
-    ;;
   status)
-    echo "PEAG Status:"
+    kubectl get pods -n $NS
     echo ""
-    kubectl get pods -n ai
+    kubectl get modelconfigs -n $NS
     ;;
-  stop)
-    docker stop peag-control-plane peag-worker peag-worker2 2>/dev/null || \
-    systemctl stop k3s
-    echo "PEAG stopped."
+  models)
+    kubectl get modelconfigs -n $NS \
+      -o custom-columns='TIER:.metadata.name,MODEL:.spec.modelName,HARDWARE:.spec.hardware,MEMORY:.spec.resources.limits.memory'
+    ;;
+  set-model)
+    [ -n "$2" ] && [ -n "$3" ] || die "Usage: peag set-model <fast|smart> <ollama-model>"
+    tier_arg "$2"
+    kubectl patch modelconfig "$2" -n $NS --type=merge -p "{\"spec\":{\"modelName\":\"$3\"}}" >/dev/null
+    # The running pod serves the old model; the gateway starts a new one on the next request
+    kubectl delete deployment,service "peag-$2" -n $NS --ignore-not-found >/dev/null
+    download "$2"
+    echo "The $2 tier now uses $3. Its memory limits are unchanged: kubectl edit modelconfig $2 -n $NS"
+    ;;
+  download)
+    [ -n "$2" ] || die "Usage: peag download <fast|smart>"
+    tier_arg "$2"
+    download "$2"
+    ;;
+  key)
+    kubectl get secret peag-auth -n $NS -o jsonpath='{.data.api-keys}' | base64 -d | cut -d, -f1
+    echo ""
+    ;;
+  urls)
+    IP=$(node_ip)
+    echo "Open WebUI:    http://$IP:30000"
+    echo "Agent Studio:  http://$IP:30080"
+    echo "Gateway API:   http://$IP:30800"
     ;;
   start)
-    docker start peag-control-plane peag-worker peag-worker2 2>/dev/null || \
     systemctl start k3s
     echo "PEAG started."
+    ;;
+  stop)
+    systemctl stop k3s
+    # Stopping the k3s service leaves its containers running; this stops them too
+    [ -x /usr/local/bin/k3s-killall.sh ] && /usr/local/bin/k3s-killall.sh >/dev/null 2>&1
+    echo "PEAG stopped."
     ;;
   *)
     echo "PEAG — Private Enterprise AI Gateway"
     echo ""
     echo "Commands:"
-    echo "  peag pull <model>   Pull a new AI model"
-    echo "  peag list           List installed models"
-    echo "  peag status         Show running services"
-    echo "  peag start          Start PEAG"
-    echo "  peag stop           Stop PEAG"
+    echo "  peag status                           Show running services and model tiers"
+    echo "  peag models                           Show which model each tier uses"
+    echo "  peag set-model <fast|smart> <model>   Switch a tier to another Ollama model"
+    echo "  peag download <fast|smart>            Re-download a tier's model"
+    echo "  peag key                              Print the admin API key"
+    echo "  peag urls                             Print the web addresses"
+    echo "  peag start | stop                     Start or stop PEAG (k3s installs)"
     echo ""
-    echo "Available models: tinyllama, phi3, llama3.2, mistral, gemma2, codellama"
-    echo "Full list: github.com/ade-daemon/peag"
+    echo "Models: https://ollama.com/library"
     ;;
 esac
 CLISCRIPT
 
-  chmod +x /usr/local/bin/peag
-  echo -e "${GREEN}PEAG CLI installed. Type 'peag' to get started.${NC}"
+  chmod +x "$CLI_DIR/peag"
+  PEAG_CLI="$CLI_DIR/peag"
+  ok "CLI installed at $PEAG_CLI"
+  echo ""
+}
+
+download_models() {
+  info "Downloading models (this can take a while)..."
+  echo ""
+  "$PEAG_CLI" download fast  || warn "Retry later with: peag download fast"
+  "$PEAG_CLI" download smart || warn "Retry later with: peag download smart"
   echo ""
 }
 
 print_success() {
-  LOCAL_IP=$(hostname -I | awk '{print $1}')
+  local ip
+  ip=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
 
   echo ""
   echo -e "${GREEN}${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
-  echo -e "${GREEN}${BOLD}  PEAG is ready!${NC}"
+  if [ -n "$NOT_READY" ]; then
+    echo -e "${GREEN}${BOLD}  PEAG is installed (still starting:$NOT_READY)${NC}"
+  else
+    echo -e "${GREEN}${BOLD}  PEAG is ready!${NC}"
+  fi
   echo -e "${GREEN}${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
   echo ""
-  echo -e "  ${BOLD}Open WebUI:${NC}    http://$LOCAL_IP:3000"
-  echo -e "  ${BOLD}PEAG Gateway:${NC}  http://$LOCAL_IP:8000"
+  echo -e "  ${BOLD}Open WebUI:${NC}    http://$ip:30000   (the first account created becomes the admin)"
+  echo -e "  ${BOLD}Agent Studio:${NC}  http://$ip:30080"
+  echo -e "  ${BOLD}Gateway API:${NC}   http://$ip:30800"
   echo ""
-  echo -e "  ${BOLD}Gateway API key${NC} (send as 'Authorization: Bearer <key>'):"
-  echo -e "  ${CYAN}kubectl get secret peag-auth -n ai -o jsonpath='{.data.api-keys}' | base64 -d | cut -d, -f1${NC}"
+  echo -e "  ${BOLD}Models:${NC}"
+  echo -e "    ${GREEN}✓${NC} fast:  $FAST_MODEL"
+  echo -e "    ${GREEN}✓${NC} smart: $SMART_MODEL"
   echo ""
-  echo -e "  ${BOLD}Installed models:${NC}"
-  for name in "${SELECTED_NAMES[@]}"; do
-    echo -e "    ${GREEN}✓${NC} $name"
-  done
+  echo -e "  ${BOLD}API key${NC} for Agent Studio and API clients (send as 'Authorization: Bearer <key>'):"
+  echo -e "    ${CYAN}peag key${NC}"
   echo ""
-  echo -e "  ${BOLD}Share this URL with your team:${NC}"
-  echo -e "  ${CYAN}http://$LOCAL_IP:3000${NC}"
-  echo ""
-  echo -e "  ${BOLD}Pull more models anytime:${NC}"
-  echo -e "  ${CYAN}peag pull mistral${NC}"
-  echo -e "  ${CYAN}peag pull codellama${NC}"
-  echo -e "  ${CYAN}peag list${NC}"
+  echo -e "  ${BOLD}More:${NC} ${CYAN}peag status${NC}, ${CYAN}peag models${NC}, ${CYAN}peag set-model smart mistral:7b${NC}"
   echo ""
   echo -e "${BLUE}  Your data stays on this machine. Always.${NC}"
   echo ""
@@ -375,10 +669,12 @@ print_success() {
 # ── Run installer ─────────────────────────────────────────────────────────────
 print_banner
 check_requirements
-install_dependencies
-install_k3s
 select_models
+if [ "${PEAG_USE_EXISTING_CLUSTER:-}" != "1" ]; then
+  install_dependencies
+  install_k3s
+fi
 install_peag
-pull_models
 install_cli
+download_models
 print_success

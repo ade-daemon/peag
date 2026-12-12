@@ -1,0 +1,15 @@
+# Open WebUI's accounts, chats and settings. Without it they are lost on every pod restart.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: open-webui-data
+  namespace: ai
+  labels:
+    app: open-webui
+    tier: storage
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 2Gi

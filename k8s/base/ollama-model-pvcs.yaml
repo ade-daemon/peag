@@ -13,7 +13,6 @@ spec:
   resources:
     requests:
       storage: 10Gi
-  storageClassName: standard
 ---
 apiVersion: v1
 kind: PersistentVolumeClaim
@@ -30,4 +29,3 @@ spec:
   resources:
     requests:
       storage: 20Gi
-  storageClassName: standard

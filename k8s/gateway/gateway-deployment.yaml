@@ -28,8 +28,10 @@ spec:
             - containerPort: 8000
               name: http
           envFrom:
+            # Optional integrations (Slack, SMTP, Notion, Google); see gateway-secrets.yaml
             - secretRef:
                 name: peag-gateway-secrets
+                optional: true
           env:
             # Comma-separated API keys. Create the secret with:
             #   kubectl create secret generic peag-auth -n ai \

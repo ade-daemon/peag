@@ -9,6 +9,9 @@ metadata:
     env: local
 spec:
   replicas: 1
+  # The data volume is ReadWriteOnce, so the old pod must stop before the new one starts
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: open-webui
@@ -23,7 +26,8 @@ spec:
         - name: open-webui
           image: ghcr.io/open-webui/open-webui:latest
           ports:
-            - containerPort: 3000
+            - containerPort: 8080
+              name: http
           env:
             - name: OLLAMA_BASE_URL
               value: http://peag-gateway.ai.svc.cluster.local:8000
@@ -48,3 +52,10 @@ spec:
             limits:
               cpu: "500m"
               memory: "1Gi"
+          volumeMounts:
+            - name: data
+              mountPath: /app/backend/data
+      volumes:
+        - name: data
+          persistentVolumeClaim:
+            claimName: open-webui-data

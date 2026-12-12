@@ -1,0 +1,116 @@
+# Agent Studio: the single-page UI (agent-studio.html) served by nginx.
+#
+# The page comes from the ConfigMap `agent-studio-html`, created by install.sh:
+#   kubectl create configmap agent-studio-html -n ai --from-file=index.html=agent-studio.html
+#
+# Every path other than the page itself is proxied to the gateway, so the
+# browser talks to one origin: no CORS, and no gateway URL to configure.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: agent-studio-nginx
+  namespace: ai
+  labels:
+    app: agent-studio
+data:
+  default.conf: |
+    server {
+      listen 8080;
+      root /usr/share/nginx/html;
+
+      location = / {
+        try_files /index.html =404;
+        # Tell the page to call the gateway through this same origin
+        sub_filter '<head>' '<head><script>window.PEAG_GATEWAY_URL = window.location.origin;</script>';
+        sub_filter_once on;
+      }
+
+      location = /healthz {
+        access_log off;
+        return 200 "ok\n";
+      }
+
+      location / {
+        proxy_pass http://peag-gateway.ai.svc.cluster.local:8000;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_buffering off;          # stream responses as they arrive
+        proxy_read_timeout 900s;      # agent runs can wait for a cold model
+        client_max_body_size 10m;
+      }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: agent-studio
+  namespace: ai
+  labels:
+    app: agent-studio
+    tier: frontend
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: agent-studio
+  template:
+    metadata:
+      labels:
+        app: agent-studio
+        tier: frontend
+    spec:
+      containers:
+        - name: nginx
+          image: nginxinc/nginx-unprivileged:1.27-alpine
+          ports:
+            - containerPort: 8080
+              name: http
+          volumeMounts:
+            - name: html
+              mountPath: /usr/share/nginx/html
+              readOnly: true
+            - name: nginx-conf
+              mountPath: /etc/nginx/conf.d
+              readOnly: true
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: 8080
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "16Mi"
+            limits:
+              cpu: "200m"
+              memory: "64Mi"
+          securityContext:
+            allowPrivilegeEscalation: false
+            runAsNonRoot: true
+            capabilities:
+              drop: ["ALL"]
+      volumes:
+        - name: html
+          configMap:
+            name: agent-studio-html
+        - name: nginx-conf
+          configMap:
+            name: agent-studio-nginx
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: agent-studio
+  namespace: ai
+  labels:
+    app: agent-studio
+spec:
+  selector:
+    app: agent-studio
+  ports:
+    - protocol: TCP
+      port: 8080
+      targetPort: 8080
+      nodePort: 30080
+      name: http
+  type: NodePort
