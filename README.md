@@ -130,7 +130,7 @@ Choose at install time. Pull more anytime with `peag pull <model>`.
 PEAG includes a full agent framework. Agents can:
 
 - Search the web (DuckDuckGo, no API key required)
-- Execute Python code in a sandbox
+- Execute Python code in an isolated sandbox pod (no secrets, no network, non-root, 10s limit)
 - Read files (txt, md, csv, pdf, json)
 - Send Slack messages
 - Send emails
@@ -174,25 +174,44 @@ kubectl apply -f researcher-agent.yaml
 
 ```bash
 curl -X POST http://your-peag:8000/v1/agents/researcher/run \
+  -H "Authorization: Bearer $PEAG_API_KEY" \
   -H "Content-Type: application/json" \
   -d '{"message": "What are the latest developments in private AI?"}'
 ```
 
 ---
 
+## Authentication
+
+Every gateway request needs an API key, except `/health`, `/metrics` and the API docs.
+Send it as `Authorization: Bearer <key>` or `x-api-key: <key>`.
+
+The installer generates two keys: an admin key and one Open WebUI uses internally.
+Get the admin key:
+
+```bash
+export PEAG_API_KEY=$(kubectl get secret peag-auth -n ai -o jsonpath='{.data.api-keys}' | base64 -d | cut -d, -f1)
+```
+
+To add or rotate keys, edit the comma-separated `api-keys` field of the `peag-auth`
+secret and restart the gateway (`kubectl rollout restart -n ai deploy/peag-gateway`).
+Agent Studio asks for a key on first use and remembers it in the browser.
+
+---
+
 ## OpenAI-compatible tools
 
-PEAG works with any tool built for the OpenAI API:
+PEAG works with any tool built for the OpenAI API. Use your PEAG API key wherever a key is asked for:
 
 **Claude Code:**
 ```bash
 export ANTHROPIC_BASE_URL=http://your-peag:8000
-export ANTHROPIC_API_KEY=local
+export ANTHROPIC_API_KEY=$PEAG_API_KEY
 claude
 ```
 
 **Cursor:**
-- Settings → Models → Override OpenAI Base URL → `http://your-peag:8000`
+- Settings → Models → Override OpenAI Base URL → `http://your-peag:8000`, and set the OpenAI API key to your PEAG key
 
 **Continue.dev:**
 ```json
@@ -201,18 +220,19 @@ claude
     "provider": "openai",
     "model": "deepseek-coder",
     "apiBase": "http://your-peag:8000",
-    "apiKey": "local"
+    "apiKey": "<your PEAG API key>"
   }]
 }
 ```
 
 **Python SDK:**
 ```python
+import os
 from openai import OpenAI
 
 client = OpenAI(
     base_url="http://your-peag:8000",
-    api_key="local"
+    api_key=os.environ["PEAG_API_KEY"]
 )
 
 response = client.chat.completions.create(

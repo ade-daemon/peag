@@ -171,61 +171,9 @@ async def _tool_file_reader(path: str) -> str:
 
 
 async def _tool_code_runner(code: str) -> str:
-    """
-    Run Python code in a sandboxed subprocess.
-    10 second timeout. Captures stdout and stderr.
-    """
-    if not code:
-        return "No code provided."
-
-    blocked = ["os.system", "subprocess.call", "subprocess.run",
-               "eval(", "exec(", "__import__", "open('/etc", "open('/proc"]
-    for b in blocked:
-        if b in code:
-            return f"Blocked operation detected: '{b}'. For security, this operation is not allowed."
-
-    import asyncio
-    import tempfile
-    import os
-
-    with tempfile.NamedTemporaryFile(mode="w", suffix=".py",
-                                     delete=False, dir="/tmp") as f:
-        f.write(code)
-        tmp_path = f.name
-
-    try:
-        proc = await asyncio.create_subprocess_exec(
-            "python3", tmp_path,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE,
-            env={**os.environ, "PYTHONPATH": ""},
-        )
-        try:
-            stdout, stderr = await asyncio.wait_for(
-                proc.communicate(), timeout=10.0
-            )
-        except asyncio.TimeoutError:
-            proc.kill()
-            return "Code execution timed out (10 second limit)."
-
-        output = ""
-        if stdout:
-            output += f"Output:\n{stdout.decode()}"
-        if stderr:
-            output += f"\nErrors:\n{stderr.decode()}"
-        if not output:
-            output = "Code ran successfully with no output."
-
-        return output
-
-    except Exception as e:
-        logger.error(f"Code runner error: {e}")
-        return f"Code execution failed: {e}"
-    finally:
-        try:
-            os.unlink(tmp_path)
-        except Exception:
-            pass
+    """Run Python code in an isolated sandbox pod (see sandbox.py)."""
+    from sandbox import run_python
+    return await run_python(code)
 
 
 async def _tool_rag(query: str, sources: list[str]) -> str:

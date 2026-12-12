@@ -30,6 +30,16 @@ spec:
           envFrom:
             - secretRef:
                 name: peag-gateway-secrets
+          env:
+            # Comma-separated API keys. Create the secret with:
+            #   kubectl create secret generic peag-auth -n ai \
+            #     --from-literal=api-keys="$ADMIN_KEY,$WEBUI_KEY" \
+            #     --from-literal=webui-key="$WEBUI_KEY"
+            - name: PEAG_API_KEYS
+              valueFrom:
+                secretKeyRef:
+                  name: peag-auth
+                  key: api-keys
           resources:
             requests:
               cpu: "100m"

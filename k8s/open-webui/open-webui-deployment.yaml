@@ -27,6 +27,14 @@ spec:
           env:
             - name: OLLAMA_BASE_URL
               value: http://peag-gateway.ai.svc.cluster.local:8000
+            # Open WebUI sends this key to the gateway as "Authorization: Bearer".
+            - name: PEAG_WEBUI_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: peag-auth
+                  key: webui-key
+            - name: OLLAMA_API_CONFIGS
+              value: '{"0": {"key": "$(PEAG_WEBUI_KEY)"}}'
             - name: RAG_EMBEDDING_ENGINE
               value: ""
             - name: ENABLE_RAG_WEB_SEARCH

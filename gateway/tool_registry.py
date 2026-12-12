@@ -64,7 +64,7 @@ BUILTIN_TOOLS = [
     {
         "name": "code_runner",
         "label": "Code Runner",
-        "description": "Execute Python code in a sandboxed subprocess (10s timeout).",
+        "description": "Execute Python code in an isolated sandbox pod (10s timeout, no network).",
         "category": "code",
         "default_model": "smart",
         "parameters": {

@@ -1282,14 +1282,34 @@ function showToast(msg, type = 'success') {
 }
 
 /* ── API helper ────────────────────────────────────────────────────────── */
-async function api(method, path, body) {
+/* ── API key ─────────────────────────────────────────────────────────────── */
+// The gateway requires an API key. It is asked for once and kept in this
+// browser's localStorage. Get one with:
+//   kubectl get secret peag-auth -n ai -o jsonpath='{.data.api-keys}' | base64 -d
+function getApiKey() {
+  return window.PEAG_API_KEY || localStorage.getItem('peag_api_key') || '';
+}
+
+function askForApiKey() {
+  const entered = window.prompt('PEAG API key (required by the gateway):');
+  if (!entered || !entered.trim()) return false;
+  localStorage.setItem('peag_api_key', entered.trim());
+  return true;
+}
+
+async function api(method, path, body, isRetry = false) {
   if (DEMO_MODE) return demoApi(method, path, body);
   const opts = {
     method,
     headers: { 'Content-Type': 'application/json' },
   };
+  const key = getApiKey();
+  if (key) opts.headers['Authorization'] = `Bearer ${key}`;
   if (body) opts.body = JSON.stringify(body);
   const resp = await fetch(`${GATEWAY_URL}${path}`, opts);
+  if (resp.status === 401 && !isRetry && askForApiKey()) {
+    return api(method, path, body, true);
+  }
   if (!resp.ok) {
     const err = await resp.json().catch(() => ({ detail: resp.statusText }));
     throw new Error(err.detail || `HTTP ${resp.status}`);

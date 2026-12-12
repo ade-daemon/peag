@@ -24,6 +24,11 @@ app = FastAPI(
     version="0.1.0",
 )
 
+# Auth is registered before CORS so CORS ends up outermost: preflights are
+# answered without a key, and 401 responses still carry CORS headers.
+from auth import require_api_key
+app.middleware("http")(require_api_key)
+
 app.add_middleware(
     CORSMiddleware,
     allow_origins=["*"],

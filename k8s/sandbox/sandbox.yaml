@@ -1,0 +1,66 @@
+# Isolated namespace where the code_runner tool executes untrusted Python.
+# The gateway creates one short-lived pod per run (see gateway/sandbox.py).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: peag-sandbox
+  labels:
+    name: peag-sandbox
+    # Reject any pod that is not fully locked down (non-root, no privilege
+    # escalation, all capabilities dropped, seccomp on).
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+# Deny all traffic in and out of sandbox pods: no internet, no cluster
+# services (Redis, Ollama, the gateway, the Kubernetes API), no DNS.
+# Requires a CNI that enforces NetworkPolicy (k3s does by default).
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: deny-all
+  namespace: peag-sandbox
+spec:
+  podSelector: {}
+  policyTypes:
+    - Ingress
+    - Egress
+---
+# Cap concurrent sandboxes so a runaway agent cannot exhaust the node.
+apiVersion: v1
+kind: ResourceQuota
+metadata:
+  name: sandbox-quota
+  namespace: peag-sandbox
+spec:
+  hard:
+    pods: "4"
+    limits.cpu: "2"
+    limits.memory: 1Gi
+---
+# The gateway may only manage pods in this namespace.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: peag-gateway-sandbox
+  namespace: peag-sandbox
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["create", "get", "delete"]
+  - apiGroups: [""]
+    resources: ["pods/status", "pods/log"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: peag-gateway-sandbox
+  namespace: peag-sandbox
+subjects:
+  - kind: ServiceAccount
+    name: peag-gateway
+    namespace: ai
+roleRef:
+  kind: Role
+  name: peag-gateway-sandbox
+  apiGroup: rbac.authorization.k8s.io

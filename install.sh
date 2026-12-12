@@ -236,6 +236,19 @@ install_peag() {
   PEAG_RAW="https://raw.githubusercontent.com/ade-daemon/peag/main"
 
   kubectl apply -f $PEAG_RAW/k8s/namespaces/ai-namespace.yaml
+
+  # API keys for the gateway: one admin key and one for Open WebUI.
+  # Kept if they already exist, so re-running the installer does not rotate them.
+  if ! kubectl get secret peag-auth -n ai >/dev/null 2>&1; then
+    ADMIN_KEY="peag-$(head -c 24 /dev/urandom | od -An -tx1 | tr -d " \n")"
+    WEBUI_KEY="peag-$(head -c 24 /dev/urandom | od -An -tx1 | tr -d " \n")"
+    kubectl create secret generic peag-auth -n ai \
+      --from-literal=api-keys="$ADMIN_KEY,$WEBUI_KEY" \
+      --from-literal=webui-key="$WEBUI_KEY"
+  fi
+
+  # Isolated namespace where the code_runner tool executes untrusted code
+  kubectl apply -f $PEAG_RAW/k8s/sandbox/sandbox.yaml
   kubectl apply -f $PEAG_RAW/k8s/crds/modelconfig-crd.yaml
   kubectl apply -f $PEAG_RAW/k8s/redis/redis-deployment.yaml
   kubectl apply -f $PEAG_RAW/k8s/redis/redis-service.yaml
@@ -338,6 +351,9 @@ print_success() {
   echo ""
   echo -e "  ${BOLD}Open WebUI:${NC}    http://$LOCAL_IP:3000"
   echo -e "  ${BOLD}PEAG Gateway:${NC}  http://$LOCAL_IP:8000"
+  echo ""
+  echo -e "  ${BOLD}Gateway API key${NC} (send as 'Authorization: Bearer <key>'):"
+  echo -e "  ${CYAN}kubectl get secret peag-auth -n ai -o jsonpath='{.data.api-keys}' | base64 -d | cut -d, -f1${NC}"
   echo ""
   echo -e "  ${BOLD}Installed models:${NC}"
   for name in "${SELECTED_NAMES[@]}"; do
