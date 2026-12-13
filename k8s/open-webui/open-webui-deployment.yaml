@@ -22,6 +22,27 @@ spec:
         tier: frontend
         env: local
     spec:
+      # The image ships the models Open WebUI uses for documents and speech in
+      # /app/backend/data/cache, where the data volume hides them. Copy them to the
+      # volume, or Open WebUI downloads them again and takes minutes to start offline.
+      # Each model's folder is replaced, because leftovers of an interrupted download
+      # make it unusable offline. Other models on the volume are kept.
+      initContainers:
+        - name: copy-bundled-models
+          image: ghcr.io/open-webui/open-webui:v0.13.5
+          command:
+            - sh
+            - -ec
+            - |
+              cd /app/backend/data/cache
+              mkdir -p /volume/cache
+              find . -type d -name 'models--*' -prune | while read -r model; do
+                rm -rf "/volume/cache/$model"
+              done
+              cp -a . /volume/cache/
+          volumeMounts:
+            - name: data
+              mountPath: /volume
       containers:
         - name: open-webui
           image: ghcr.io/open-webui/open-webui:v0.13.5
@@ -41,6 +62,9 @@ spec:
               value: '{"0": {"key": "$(PEAG_WEBUI_KEY)"}}'
             - name: RAG_EMBEDDING_ENGINE
               value: ""
+            # Use the copied model instead of checking huggingface.co on every start
+            - name: RAG_EMBEDDING_MODEL_AUTO_UPDATE
+              value: "false"
             - name: ENABLE_RAG_WEB_SEARCH
               value: "false"
             - name: ENABLE_RAG_LOCAL_WEB_FETCH
@@ -52,6 +76,11 @@ spec:
             limits:
               cpu: "500m"
               memory: "1Gi"
+          readinessProbe:
+            httpGet:
+              path: /health
+              port: 8080
+            periodSeconds: 5
           volumeMounts:
             - name: data
               mountPath: /app/backend/data
