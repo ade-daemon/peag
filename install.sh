@@ -183,6 +183,57 @@ choose_model() {
   echo ""
 }
 
+# Memory for a model pod: download size + 1GB to load it, doubled for the limit
+model_resources() {
+  local size="$1" fallback_req="$2"
+  if [ -z "$size" ]; then
+    MEM_REQ="$fallback_req"
+  else
+    MEM_REQ=$(awk -v s="$size" 'BEGIN{r=int(s+1.999); print (r<2?2:r)}')
+  fi
+  MEM_LIM=$((MEM_REQ * 2))
+}
+
+# Warn if Kubernetes won't have the memory to start the chosen models
+check_model_memory() {
+  local total_mb nodes=1 free_mb fast_gb smart_gb
+  # Memory requests of PEAG's own services plus the k3s system pods
+  local services_mb=2100
+
+  if [ "${PEAG_USE_EXISTING_CLUSTER:-}" = "1" ]; then
+    # A model has to fit on one node, so look at the largest
+    read -r total_mb nodes < <(
+      kubectl get nodes -o jsonpath='{range .items[*]}{.status.allocatable.memory}{"\n"}{end}' | awk '
+        { mb = $1 / 1048576 }
+        /Ki$/ { mb = $1 / 1024 }
+        /Mi$/ { mb = $1 + 0 }
+        /Gi$/ { mb = $1 * 1024 }
+        { if (mb > max) max = mb }
+        END { printf "%d %d\n", max, NR }')
+  else
+    total_mb=$(awk '/^MemTotal:/{printf "%d", $2 / 1024}' /proc/meminfo)
+  fi
+  free_mb=$((total_mb - services_mb))
+
+  model_resources "$FAST_SIZE" 2;  fast_gb=$MEM_REQ
+  model_resources "$SMART_SIZE" 6; smart_gb=$MEM_REQ
+
+  local tier model need
+  for tier in fast smart; do
+    if [ "$tier" = fast ]; then model="$FAST_MODEL"; need=$fast_gb; else model="$SMART_MODEL"; need=$smart_gb; fi
+    if [ $((need * 1024)) -gt "$free_mb" ]; then
+      warn "$model needs ${need}GB of free memory and this machine won't have it. The $tier model won't start."
+      echo "  To choose a smaller model, stop here and re-run the installer."
+      return 0
+    fi
+  done
+  if [ "$nodes" -eq 1 ] && [ $(((fast_gb + smart_gb) * 1024)) -gt "$free_mb" ]; then
+    warn "Not enough memory to run both models at once (${fast_gb}GB + ${smart_gb}GB)."
+    echo "  While one is running, requests for the other will fail until the first has"
+    echo "  been idle long enough to stop (5 to 10 minutes). Smaller models avoid this."
+  fi
+}
+
 # Look up a model's download size in a catalogue, if it is listed
 catalogue_size() {
   local model="$1" entry name label size desc
@@ -231,6 +282,7 @@ select_models() {
   else
     echo -e "${YELLOW}Model download: ~${total}GB, plus ~5GB of container images${NC}"
   fi
+  check_model_memory
   echo ""
 
   local confirm
@@ -279,17 +331,6 @@ install_k3s() {
 
   ok "Kubernetes ready."
   echo ""
-}
-
-# Memory for a model pod: download size + 1GB to load it, doubled for the limit
-model_resources() {
-  local size="$1" fallback_req="$2"
-  if [ -z "$size" ]; then
-    MEM_REQ="$fallback_req"
-  else
-    MEM_REQ=$(awk -v s="$size" 'BEGIN{r=int(s+1.999); print (r<2?2:r)}')
-  fi
-  MEM_LIM=$((MEM_REQ * 2))
 }
 
 # apply_modelconfig TIER MODEL SIZE HARDWARE
