@@ -82,6 +82,9 @@ Run from a checkout (`sudo ./install.sh`), the installer uses the local manifest
 - Ubuntu 20.04+ or Debian 11+
 - 8GB+ RAM (16GB recommended)
 - 20GB+ free disk space
+- Internet access to install and to download models. After that PEAG runs offline, but k3s needs a
+  default network route to start. On an isolated network without a gateway, add a dummy one
+  ([k3s docs](https://docs.k3s.io/installation/airgap))
 - GPU optional. To use an NVIDIA GPU, install the
   [NVIDIA device plugin](https://github.com/NVIDIA/k8s-device-plugin) so Kubernetes can schedule it;
   the installer then runs the smart model on the GPU. Without it, both models run on the CPU.
