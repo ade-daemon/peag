@@ -18,10 +18,9 @@ redis_client = redis.Redis(
     decode_responses=True,  # return strings not bytes
 )
 
-# How long a model stays "warm" in Redis before we consider it cold again.
-# The idle watcher handles actual pod scale-down — this TTL just prevents
-# Redis from holding stale warm states if the watcher misses something.
-WARM_TTL_SECONDS = 700  # 11 minutes — slightly longer than the longest model idleTTL
+# Redis only caches what Kubernetes knows: the idle watcher (watcher.py) compares
+# each model's state with its deployment every 30 seconds and corrects it. States
+# therefore don't expire; a model that is in use must not turn "cold" by itself.
 
 
 def get_state(model_name: str) -> ModelState:
@@ -39,13 +38,7 @@ def get_state(model_name: str) -> ModelState:
 def set_state(model_name: str, state: ModelState) -> None:
     """Write a model's state to Redis."""
     try:
-        key = f"model:state:{model_name}"
-        if state == ModelState.WARM:
-            # Warm states expire automatically — safety net against stale data
-            redis_client.setex(key, WARM_TTL_SECONDS, state.value)
-        else:
-            # Cold and warming states don't expire — they're updated explicitly
-            redis_client.set(key, state.value)
+        redis_client.set(f"model:state:{model_name}", state.value)
         logger.info(f"Model {model_name} state → {state.value}")
     except Exception as e:
         logger.error(f"Redis set_state error for {model_name}: {e}")

@@ -26,8 +26,8 @@ spec:
             - containerPort: 6379
               name: redis
           # Start redis with save disabled — we don't need
-          # persistence for a state cache. If PEAG restarts,
-          # it rebuilds state from Kubernetes anyway.
+          # persistence for a state cache. If Redis restarts, the
+          # gateway's idle watcher rebuilds it from Kubernetes.
           command: ["redis-server", "--save", "", "--appendonly", "no"]
           resources:
             requests:

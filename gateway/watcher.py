@@ -3,7 +3,7 @@ import logging
 import time
 from kubernetes import client, config
 from kubernetes.client.rest import ApiException
-from state import ModelState, get_state, get_last_request, set_state
+from state import ModelState, get_state, get_last_request, set_state, update_last_request
 from scheduler import UNSCHEDULABLE_GRACE_SECONDS, scale_to_zero, stop_if_unschedulable
 
 logger = logging.getLogger(__name__)
@@ -47,6 +47,8 @@ def _deployment_status_sync(model_name: str) -> str | None:
         dep = apps_v1.read_namespaced_deployment(
             name=f"peag-{model_name}", namespace=NAMESPACE
         )
+        if dep.metadata.deletion_timestamp:
+            return "missing"  # scaled to zero, its pod is still shutting down
         return "ready" if (dep.status.ready_replicas or 0) >= 1 else "not_ready"
     except ApiException as e:
         if e.status == 404:
@@ -65,11 +67,20 @@ async def _check_model(model_name: str, idle_ttl: int) -> None:
     down if it has been idle past its TTL."""
     state = get_state(model_name)
 
-    if state == ModelState.COLD:
-        return
-
     status = await _deployment_status(model_name)
     if status is None:
+        return
+
+    # Redis forgets everything when it restarts (e.g. the machine rebooted), but
+    # the model's pod comes back. Track it again, or it would never be scaled down
+    # and would keep its memory from the other models.
+    if state == ModelState.COLD:
+        if status == "missing":
+            return
+        logger.info(f"{model_name} is running but was recorded as cold — tracking it again")
+        if get_last_request(model_name) is None:
+            update_last_request(model_name)  # unknown, so count its idle time from now
+        set_state(model_name, ModelState.WARM if status == "ready" else ModelState.WARMING)
         return
 
     # Only wait_until_warm() promotes warming → warm, and it runs inside a
