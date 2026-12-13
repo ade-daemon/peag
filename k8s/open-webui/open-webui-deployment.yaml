@@ -60,6 +60,10 @@ spec:
                   key: webui-key
             - name: OLLAMA_API_CONFIGS
               value: '{"0": {"key": "$(PEAG_WEBUI_KEY)"}}'
+            # Signs login sessions. Generated on the first start; kept on the volume so
+            # that a restart doesn't log everyone out.
+            - name: WEBUI_SECRET_KEY_FILE
+              value: /app/backend/data/.webui_secret_key
             - name: RAG_EMBEDDING_ENGINE
               value: ""
             # Use the copied model instead of checking huggingface.co on every start
