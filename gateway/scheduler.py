@@ -94,6 +94,17 @@ def _models_pvc(model_name: str, hardware: str) -> str:
     return "ollama-models-smart" if hardware == "gpu" else "ollama-models-fast"
 
 
+# Start the Ollama server, make sure it has the model ($0), then keep running.
+# `ollama pull` needs the internet even when the model is already on the volume,
+# so only pull a model that isn't there.
+_START_OLLAMA = """
+ollama serve &
+until ollama list >/dev/null 2>&1; do sleep 1; done
+ollama show "$0" >/dev/null 2>&1 || ollama pull "$0" || exit 1
+wait
+"""
+
+
 def _build_deployment(model_name: str, spec: dict) -> client.V1Deployment:
     """Build a Kubernetes Deployment object for a model pod."""
     hardware = spec.get("hardware", "cpu")
@@ -114,9 +125,7 @@ def _build_deployment(model_name: str, spec: dict) -> client.V1Deployment:
         name=model_name,
         image=image,
         image_pull_policy="IfNotPresent",
-        # Start Ollama server, wait for it, pull the model, then keep running
-        command=["sh", "-c", f"ollama serve & sleep 5 && ollama pull {model_id} && wait"],
-        
+        command=["sh", "-c", _START_OLLAMA, model_id],
         ports=[client.V1ContainerPort(container_port=11434, name="api")],
         env=[
             client.V1EnvVar(name="OLLAMA_MODEL", value=model_id),
