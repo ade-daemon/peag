@@ -69,7 +69,8 @@ spec:
                   default: "queue"
                   description: >
                     queue: hold the request until the model is warm.
-                    sse: stream a warming-up status to the client.
+                    sse: like queue, but streaming requests get their response
+                    started early and kept open, so slow starts don't time out.
                     503: return 503 with a Retry-After header immediately.
 
                 # ── How long to wait before scaling to zero ─────────────────

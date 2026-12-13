@@ -1,8 +1,10 @@
 import asyncio
 import logging
 import json
+import time
 import httpx
 from fastapi import FastAPI, Request, HTTPException
+from fastapi.exception_handlers import http_exception_handler
 from fastapi.responses import StreamingResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
@@ -11,7 +13,8 @@ from state import (
     update_last_request, increment_pending, decrement_pending
 )
 from scheduler import (
-    ModelUnavailable, check_startup, ensure_warm, spin_up, wait_until_warm, _get_model_config
+    UNSCHEDULABLE_GRACE_SECONDS, ModelUnavailable, check_startup, ensure_warm, spin_up,
+    wait_until_warm, _get_model_config
 )
 
 logging.basicConfig(
@@ -39,10 +42,30 @@ app.add_middleware(
 )
 
 
+def _openai_error(message: str, status_code: int) -> dict:
+    """The "error" object OpenAI clients read the reason for a failure from."""
+    kind = "server_error" if status_code >= 500 else "invalid_request_error"
+    return {"message": message, "type": kind, "param": None, "code": status_code}
+
+
 @app.exception_handler(ModelUnavailable)
 async def model_unavailable(request: Request, exc: ModelUnavailable):
-    # "error" is the field Ollama clients such as Open WebUI show to the user
-    return JSONResponse({"detail": str(exc), "error": str(exc)}, status_code=503)
+    if request.url.path.startswith("/v1/chat/"):
+        error = _openai_error(str(exc), 503)
+    else:
+        error = str(exc)  # what Ollama clients such as Open WebUI show to the user
+    return JSONResponse({"detail": str(exc), "error": error}, status_code=503)
+
+
+@app.exception_handler(HTTPException)
+async def http_error(request: Request, exc: HTTPException):
+    if not request.url.path.startswith("/v1/chat/"):
+        return await http_exception_handler(request, exc)
+    return JSONResponse(
+        {"detail": exc.detail, "error": _openai_error(str(exc.detail), exc.status_code)},
+        status_code=exc.status_code,
+        headers=exc.headers,
+    )
 
 
 # Where the model pods are reachable inside the cluster
@@ -87,16 +110,8 @@ async def chat_completions(request: Request):
         if state == ModelState.WARM:
             return await _proxy_request(model_name, body, request)
 
-        # ── WARMING: another request already triggered spin-up, just wait ────
-        if state == ModelState.WARMING:
-            logger.info(f"{model_name} is warming — waiting for readiness")
-            warm = await wait_until_warm(model_name)
-            if not warm:
-                raise HTTPException(
-                    status_code=503,
-                    detail=f"Model {model_name} did not become ready in time. Try again shortly.",
-                )
-            return await _proxy_request(model_name, body, request)
+        mc_spec = _get_model_config(model_name) or {}
+        cold_start_behaviour = mc_spec.get("coldStartBehaviour", "queue")
 
         # ── COLD: spin it up ─────────────────────────────────────────────────
         if state == ModelState.COLD:
@@ -108,10 +123,6 @@ async def chat_completions(request: Request):
                     detail=f"No ModelConfig found for model: {model_name}",
                 )
 
-            # Read coldStartBehaviour from the ModelConfig CRD
-            mc_spec = _get_model_config(model_name)
-            cold_start_behaviour = (mc_spec or {}).get("coldStartBehaviour", "queue")
-
             if cold_start_behaviour == "503":
                 # Return immediately — client should retry
                 raise HTTPException(
@@ -120,99 +131,23 @@ async def chat_completions(request: Request):
                     detail=f"Model {model_name} is cold. Spin-up triggered — retry in ~30s.",
                 )
 
-            elif cold_start_behaviour == "sse":
-                # Phase 1: stream SSE warming status events until model is ready.
-                # Phase 2: once warm, send a final SSE event with the full
-                #          chat completion JSON payload embedded in the data field.
-                #
-                # This keeps a single media type (text/event-stream) throughout
-                # the response so clients never see a mixed-type stream.
-                # The client should listen for event: done and parse data as JSON.
+        # ── WARMING: another request already triggered spin-up, just wait ────
+        else:
+            logger.info(f"{model_name} is warming — waiting for readiness")
 
-                async def _sse_warming():
-                    import time as _time
-                    import json as _json
-                    start = _time.time()
-                    timeout = 300
+        if cold_start_behaviour == "sse" and body.get("stream"):
+            return await _stream_when_ready(model_name, body, request)
 
-                    # ── Phase 1: warming status events ────────────────────────
-                    while True:
-                        elapsed = int(_time.time() - start)
-                        if elapsed >= timeout:
-                            yield "event: error\n"
-                            yield f"data: {_json.dumps({'status': 'timeout', 'elapsed': elapsed})}\n\n"
-                            return
-
-                        try:
-                            ready = (
-                                get_state(model_name) == ModelState.WARM
-                                or await check_startup(model_name)
-                            )
-                        except ModelUnavailable as e:
-                            yield "event: error\n"
-                            yield f"data: {_json.dumps({'status': 'unavailable', 'detail': str(e), 'elapsed': elapsed})}\n\n"
-                            return
-
-                        if ready:
-                            yield "event: status\n"
-                            yield f"data: {_json.dumps({'status': 'warm', 'elapsed': elapsed})}\n\n"
-                            break
-
-                        yield "event: status\n"
-                        yield f"data: {_json.dumps({'status': 'warming', 'elapsed': elapsed})}\n\n"
-                        await asyncio.sleep(3)
-
-                    # ── Phase 2: proxy the request, stream chunks as SSE data ─
-                    # Each Ollama NDJSON chunk is wrapped in an SSE data line.
-                    # The final chunk (finish_reason != null) gets event: done.
-                    target = f"{model_url(model_name)}/v1/chat/completions"
-                    payload = _with_backend_model(model_name, body)
-                    try:
-                        async with httpx.AsyncClient(timeout=120.0) as http:
-                            async with http.stream("POST", target, json=payload) as resp:
-                                async for raw_chunk in resp.aiter_lines():
-                                    if not raw_chunk.strip():
-                                        continue
-                                    # Detect final chunk
-                                    is_done = False
-                                    try:
-                                        parsed = _json.loads(raw_chunk)
-                                        finish = (
-                                            parsed.get("choices", [{}])[0]
-                                            .get("finish_reason")
-                                        )
-                                        is_done = finish is not None
-                                    except Exception:
-                                        pass
-
-                                    if is_done:
-                                        yield "event: done\n"
-                                        yield f"data: {raw_chunk}\n\n"
-                                    else:
-                                        yield "event: chunk\n"
-                                        yield f"data: {raw_chunk}\n\n"
-                    except Exception as e:
-                        yield "event: error\n"
-                        yield f"data: {_json.dumps({'status': 'proxy_error', 'detail': str(e)})}\n\n"
-
-                return StreamingResponse(
-                    _sse_warming(),
-                    media_type="text/event-stream",
-                    headers={
-                        "Cache-Control": "no-cache",
-                        "X-Accel-Buffering": "no",  # disable nginx buffering
-                    },
-                )
-
-            else:
-                # "queue" — hold the request until warm (default)
-                warm = await wait_until_warm(model_name, timeout=300)
-                if not warm:
-                    raise HTTPException(
-                        status_code=503,
-                        detail=f"Model {model_name} timed out during cold start.",
-                    )
-                return await _proxy_request(model_name, body, request)
+        # "queue", and every request that didn't ask for a stream: hold it until warm
+        warm = await wait_until_warm(
+            model_name, timeout=300 if state == ModelState.COLD else 900
+        )
+        if not warm:
+            raise HTTPException(
+                status_code=503,
+                detail=f"Model {model_name} did not become ready in time. Try again shortly.",
+            )
+        return await _proxy_request(model_name, body, request)
 
     finally:
         decrement_pending(model_name)
@@ -405,6 +340,62 @@ async def _proxy_request(model_name: str, body: dict, request: Request):
     async with httpx.AsyncClient(timeout=120.0) as http:
         resp = await http.post(target, json=body)
         return JSONResponse(content=resp.json(), status_code=resp.status_code)
+
+
+# How long a streaming request waits for a starting model before its response begins.
+# Once it has begun the status code is fixed at 200, so this leaves time to find out
+# that the model can't start and answer 503 instead.
+STREAM_HOLD_SECONDS = min(UNSCHEDULABLE_GRACE_SECONDS + 5, 15)
+
+
+async def _stream_when_ready(model_name: str, body: dict, request: Request, timeout: int = 300):
+    """
+    Answer a streaming request for a model that is still starting.
+
+    The response is a normal chat completion stream. If the model takes long to
+    start, SSE comments (lines starting with ":") keep the connection open;
+    clients ignore those. Raises ModelUnavailable if the model can't start.
+    """
+    start = time.monotonic()
+    while time.monotonic() - start < STREAM_HOLD_SECONDS:
+        if await check_startup(model_name):
+            return await _proxy_request(model_name, body, request)
+        await asyncio.sleep(2)
+
+    target = f"{model_url(model_name)}/v1/chat/completions"
+    payload = _with_backend_model(model_name, body)
+
+    async def stream_response():
+        try:
+            while not await check_startup(model_name):
+                if time.monotonic() - start > timeout:
+                    raise ModelUnavailable(
+                        f"Model '{model_name}' did not become ready in time. Try again shortly."
+                    )
+                yield f": {model_name} is starting\n\n"
+                await asyncio.sleep(3)
+
+            async with httpx.AsyncClient(timeout=120.0) as http:
+                async with http.stream("POST", target, json=payload) as resp:
+                    if resp.status_code != 200:
+                        reason = (await resp.aread()).decode(errors="replace")[:500]
+                        raise ModelUnavailable(f"Model '{model_name}' returned an error: {reason}")
+                    async for chunk in resp.aiter_bytes():
+                        yield chunk
+        except (ModelUnavailable, httpx.HTTPError) as e:
+            # Too late for a status code; this is how OpenAI reports errors mid-stream
+            message = str(e) or f"Lost the connection to model '{model_name}'."
+            logger.error(f"Streaming request for {model_name} failed: {message}")
+            yield f"data: {json.dumps({'error': _openai_error(message, 503)})}\n\n"
+
+    return StreamingResponse(
+        stream_response(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "X-Accel-Buffering": "no",  # disable nginx buffering
+        },
+    )
 
 
 # ── Start idle watcher and agent scheduler as background tasks on startup ───
