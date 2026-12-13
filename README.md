@@ -337,6 +337,21 @@ peag stop                           # Stop PEAG
 
 ---
 
+## Roadmap: PEAG Connect
+
+> Planned, not built yet. Work starts once core PEAG is solid.
+
+PEAG Connect will be a separate product in the PEAG family. It will connect the systems a company already runs (SOAP services, databases, core banking) to PEAG's private models and agents as [MCP](https://modelcontextprotocol.io) tools, without replacing or rewriting those systems.
+
+- **Connectors as Kubernetes resources** — a `ConnectorConfig` alongside `ModelConfig` and `AgentConfig`
+- **Task-shaped tools** — a small, curated set per system, not every operation it exposes
+- **Guardrails outside the model** — read-only by default, approval for writes, per-user permissions, rate limits, and an audit log
+- **Built-in MCP server** — for use from MCP clients such as Claude Code and Cursor
+
+With PEAG's own models, data stays on your premises. An external MCP client may send tool results to its own cloud provider, so that access will need to be a deliberate choice.
+
+---
+
 ## License
 
 MIT — free to use, modify, and distribute.
