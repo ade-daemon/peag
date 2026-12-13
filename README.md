@@ -60,6 +60,7 @@ The installer:
 | Gateway API | `http://<server-ip>:30800` |
 
 Re-running the installer is safe: it keeps your API keys, data and downloaded models.
+It is also how you update PEAG: the gateway moves to the newest version if there is one.
 
 ### Options
 

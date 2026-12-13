@@ -22,8 +22,10 @@ spec:
       serviceAccountName: peag-gateway
       containers:
         - name: peag-gateway
+          # install.sh replaces this with the exact version (digest) it installs
           image: ghcr.io/ade-daemon/peag-gateway:latest
-          imagePullPolicy: Always
+          # Not Always: PEAG must be able to restart without internet access
+          imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8000
               name: http

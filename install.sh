@@ -55,6 +55,11 @@ src() { echo "$SOURCE/$1"; }
 
 apply() { kubectl apply -f "$(src "$1")"; }
 
+# Print a manifest or page from the checkout or GitHub
+fetch() {
+  if [ -d "$SOURCE" ]; then cat "$(src "$1")"; else curl -fsSL --retry 3 "$(src "$1")"; fi
+}
+
 # Prompt on the terminal, even when the script itself arrives on stdin (curl | bash).
 # ask VAR "question"  → VAR is left empty when there is no terminal or PEAG_YES=1.
 ask() {
@@ -382,6 +387,32 @@ spec:
 EOF
 }
 
+# Set GATEWAY_IMAGE to the exact version that "latest" is right now. The gateway can
+# then restart without internet access, and re-running the installer updates it
+# when there is a new version (and leaves it running when there isn't).
+GATEWAY_REPO="ghcr.io/ade-daemon/peag-gateway"
+select_gateway_image() {
+  local token digest current
+  GATEWAY_IMAGE="${PEAG_GATEWAY_IMAGE:-}"
+  [ -z "$GATEWAY_IMAGE" ] || return 0
+
+  token=$(curl -fsS -m 30 --retry 3 "https://ghcr.io/token?scope=repository:${GATEWAY_REPO#ghcr.io/}:pull" 2>/dev/null \
+          | sed -n 's/.*"token":"\([^"]*\)".*/\1/p') || true
+  digest=$(curl -fsSI -m 30 --retry 3 -H "Authorization: Bearer $token" \
+             -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.v2+json" \
+             "https://ghcr.io/v2/${GATEWAY_REPO#ghcr.io/}/manifests/latest" 2>/dev/null \
+           | tr -d '\r' | awk 'tolower($1)=="docker-content-digest:" {print $2}') || true
+  if [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+    GATEWAY_IMAGE="$GATEWAY_REPO@$digest"
+    return 0
+  fi
+
+  current=$(kubectl get deployment peag-gateway -n $NS \
+              -o jsonpath='{.spec.template.spec.containers[0].image}' 2>/dev/null || true)
+  GATEWAY_IMAGE="${current:-$GATEWAY_REPO:latest}"
+  [ -z "$current" ] || warn "Couldn't check for a newer gateway, so it stays on the version it has. Re-run the installer to update it."
+}
+
 install_peag() {
   info "Installing PEAG (manifests from $SOURCE)..."
 
@@ -435,22 +466,15 @@ install_peag() {
   apply k8s/redis/redis-service.yaml
 
   apply k8s/gateway/gateway-rbac.yaml
-  apply k8s/gateway/gateway-deployment.yaml
+  select_gateway_image
+  fetch k8s/gateway/gateway-deployment.yaml \
+    | sed "s|image: $GATEWAY_REPO:latest|image: $GATEWAY_IMAGE|" | kubectl apply -f -
   apply k8s/gateway/gateway-service.yaml
-  if [ -n "${PEAG_GATEWAY_IMAGE:-}" ]; then
-    kubectl patch deployment peag-gateway -n $NS --type=json -p "[
-      {\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/image\",\"value\":\"$PEAG_GATEWAY_IMAGE\"},
-      {\"op\":\"replace\",\"path\":\"/spec/template/spec/containers/0/imagePullPolicy\",\"value\":\"IfNotPresent\"}]"
-  fi
 
   # Agent Studio: the page goes in a ConfigMap that nginx serves
   local html
   html="$(mktemp)"
-  if [ -f "$SOURCE/agent-studio.html" ]; then
-    cp "$SOURCE/agent-studio.html" "$html"
-  else
-    curl -fsSL "$(src agent-studio.html)" -o "$html"
-  fi
+  fetch agent-studio.html > "$html"
   kubectl create configmap agent-studio-html -n $NS --from-file=index.html="$html" \
     --dry-run=client -o yaml | kubectl apply --server-side --force-conflicts -f -
   rm -f "$html"
@@ -480,20 +504,22 @@ install_peag() {
   echo ""
 }
 
-# wait_for DEPLOYMENT SECONDS: wait until it is available. Not fatal, because a slow
-# image download only delays a component. (`kubectl rollout status` would give up
-# after the Deployment's 10-minute progress deadline, however long --timeout is.)
+# wait_for DEPLOYMENT SECONDS: wait until it runs the version just applied. Not fatal,
+# because a slow image download only delays a component. (`kubectl rollout status` gives
+# up at the Deployment's 10-minute progress deadline, so keep asking until our own.)
 NOT_READY=""
 wait_for() {
-  local deployment="$1" timeout="$2" start=$SECONDS
+  local deployment="$1" timeout="$2" start=$SECONDS left
   echo "  $deployment..."
-  if kubectl wait --for=condition=available "deployment/$deployment" -n $NS \
-       --timeout="${timeout}s" >/dev/null 2>&1; then
-    echo -e "  ${GREEN}✓${NC} $deployment ($(( SECONDS - start ))s)"
-  else
-    echo -e "  ${YELLOW}✗${NC} $deployment is not ready after ${timeout}s"
-    NOT_READY="$NOT_READY $deployment"
-  fi
+  while left=$(( timeout - (SECONDS - start) )); [ "$left" -gt 0 ]; do
+    if kubectl rollout status "deployment/$deployment" -n $NS --timeout="${left}s" >/dev/null 2>&1; then
+      echo -e "  ${GREEN}✓${NC} $deployment ($(( SECONDS - start ))s)"
+      return 0
+    fi
+    sleep 5
+  done
+  echo -e "  ${YELLOW}✗${NC} $deployment is not ready after ${timeout}s"
+  NOT_READY="$NOT_READY $deployment"
 }
 
 install_cli() {
