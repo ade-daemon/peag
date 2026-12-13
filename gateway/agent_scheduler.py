@@ -87,6 +87,8 @@ async def _run_scheduled_agent(agent_name: str, spec: dict) -> None:
 
     try:
         result = await run_agent(agent_name, scheduled_prompt)
+        if result.get("error"):
+            raise RuntimeError(result["error"])
         response = result.get("response", "")
         status = "success"
         logger.info(f"Scheduled agent {agent_name} completed successfully")

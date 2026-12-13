@@ -4,7 +4,7 @@ import time
 from kubernetes import client, config
 from kubernetes.client.rest import ApiException
 from state import ModelState, get_state, get_last_request, set_state
-from scheduler import scale_to_zero
+from scheduler import UNSCHEDULABLE_GRACE_SECONDS, scale_to_zero, stop_if_unschedulable
 
 logger = logging.getLogger(__name__)
 
@@ -83,6 +83,10 @@ async def _check_model(model_name: str, idle_ttl: int) -> None:
         elif status == "missing":
             logger.warning(f"{model_name} state is warming but no deployment found — correcting to cold")
             set_state(model_name, ModelState.COLD)
+        else:
+            # Normally the waiting request notices first and reports why. This
+            # catches pods nobody is waiting for any more, hence the extra time.
+            await stop_if_unschedulable(model_name, UNSCHEDULABLE_GRACE_SECONDS + 30)
         return
 
     # If Redis says warm but the pod is gone, correct the stale state

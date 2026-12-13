@@ -10,7 +10,9 @@ from state import (
     ModelState, get_state, set_state,
     update_last_request, increment_pending, decrement_pending
 )
-from scheduler import spin_up, wait_until_warm, _get_model_config
+from scheduler import (
+    ModelUnavailable, check_startup, ensure_warm, spin_up, wait_until_warm, _get_model_config
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -35,6 +37,13 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.exception_handler(ModelUnavailable)
+async def model_unavailable(request: Request, exc: ModelUnavailable):
+    # "error" is the field Ollama clients such as Open WebUI show to the user
+    return JSONResponse({"detail": str(exc), "error": str(exc)}, status_code=503)
+
 
 # Where the model pods are reachable inside the cluster
 # peag-{model_name}.ai.svc.cluster.local is the DNS pattern we use
@@ -129,14 +138,22 @@ async def chat_completions(request: Request):
                     # ── Phase 1: warming status events ────────────────────────
                     while True:
                         elapsed = int(_time.time() - start)
-                        st = get_state(model_name)
-
                         if elapsed >= timeout:
                             yield "event: error\n"
                             yield f"data: {_json.dumps({'status': 'timeout', 'elapsed': elapsed})}\n\n"
                             return
 
-                        if st == ModelState.WARM:
+                        try:
+                            ready = (
+                                get_state(model_name) == ModelState.WARM
+                                or await check_startup(model_name)
+                            )
+                        except ModelUnavailable as e:
+                            yield "event: error\n"
+                            yield f"data: {_json.dumps({'status': 'unavailable', 'detail': str(e), 'elapsed': elapsed})}\n\n"
+                            return
+
+                        if ready:
                             yield "event: status\n"
                             yield f"data: {_json.dumps({'status': 'warm', 'elapsed': elapsed})}\n\n"
                             break
@@ -149,9 +166,10 @@ async def chat_completions(request: Request):
                     # Each Ollama NDJSON chunk is wrapped in an SSE data line.
                     # The final chunk (finish_reason != null) gets event: done.
                     target = f"{model_url(model_name)}/v1/chat/completions"
+                    payload = _with_backend_model(model_name, body)
                     try:
                         async with httpx.AsyncClient(timeout=120.0) as http:
-                            async with http.stream("POST", target, json=body) as resp:
+                            async with http.stream("POST", target, json=payload) as resp:
                                 async for raw_chunk in resp.aiter_lines():
                                     if not raw_chunk.strip():
                                         continue
@@ -301,10 +319,7 @@ async def ollama_passthrough(path: str, request: Request):
             actual_model = mc_spec.get("modelName", config_name) if mc_spec else config_name
             body_json["model"] = actual_model
             logger.info(f"peag-auto: task={task_type} complexity={complexity} → {config_name} ({actual_model})")
-            state = get_state(config_name)
-            if state == ModelState.COLD:
-                await spin_up(config_name)
-                await wait_until_warm(config_name)
+            await ensure_warm(config_name)
             update_last_request(config_name)
             body = json.dumps(body_json).encode()
             target_url = f"{model_url(config_name)}/api/{path}"
@@ -322,10 +337,7 @@ async def ollama_passthrough(path: str, request: Request):
         from scheduler import find_config_by_model_name
         config_name = find_config_by_model_name(model_name)
         if config_name:
-            state = get_state(config_name)
-            if state == ModelState.COLD:
-                await spin_up(config_name)
-                await wait_until_warm(config_name)
+            await ensure_warm(config_name)
             update_last_request(config_name)
             target_url = f"{model_url(config_name)}/api/{path}"
         else:
@@ -355,18 +367,25 @@ async def ollama_passthrough(path: str, request: Request):
     )
 
 
-# ── Internal proxy helper ─────────────────────────────────────────────────────
+# ── Internal proxy helpers ────────────────────────────────────────────────────
+def _with_backend_model(model_name: str, body: dict) -> dict:
+    """
+    Clients address models by ModelConfig name ("fast"); the backend only
+    knows the underlying model ("tinyllama"), so translate before forwarding.
+    """
+    if body.get("model") == model_name:
+        mc_spec = _get_model_config(model_name)
+        if mc_spec and mc_spec.get("modelName"):
+            return {**body, "model": mc_spec["modelName"]}
+    return body
+
+
 async def _proxy_request(model_name: str, body: dict, request: Request):
     """Forward the request to the model's pod and stream the response back."""
     target = f"{model_url(model_name)}/v1/chat/completions"
     streaming = body.get("stream", False)
 
-    # Clients address models by ModelConfig name ("fast"); the backend only
-    # knows the underlying model ("tinyllama"), so translate before forwarding.
-    if body.get("model") == model_name:
-        mc_spec = _get_model_config(model_name)
-        if mc_spec and mc_spec.get("modelName"):
-            body = {**body, "model": mc_spec["modelName"]}
+    body = _with_backend_model(model_name, body)
 
     if streaming:
         # The client must live inside the generator: StreamingResponse consumes

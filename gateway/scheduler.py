@@ -1,15 +1,29 @@
 import logging
 import asyncio
 import os
+import time
+from datetime import datetime, timezone
 from kubernetes import client, config
 from kubernetes.client.rest import ApiException
-from state import ModelState, set_state
+from state import ModelState, get_state, set_state
 
 logger = logging.getLogger(__name__)
 
 NAMESPACE = "ai"
 # Pinned so model pods match the image install.sh downloads models with.
 OLLAMA_IMAGE = os.getenv("PEAG_OLLAMA_IMAGE", "ollama/ollama:0.40.22")
+# How long a pod may stay unschedulable before its request fails. Covers a previous
+# pod still shutting down. Raise it (e.g. 300) if a cluster autoscaler adds nodes.
+UNSCHEDULABLE_GRACE_SECONDS = int(os.getenv("PEAG_UNSCHEDULABLE_GRACE_SECONDS", "10"))
+
+
+# model name → (time, reason) of its last failed start, so that every request
+# waiting on it reports the reason, not only the one that removed the pod
+_last_failure: dict[str, tuple[float, str]] = {}
+
+
+class ModelUnavailable(RuntimeError):
+    """The model can't serve requests. The message is written for the end user."""
 
 
 def _load_kube_config():
@@ -281,30 +295,148 @@ async def scale_to_zero(model_name: str) -> None:
             logger.error(f"scale_to_zero failed for {model_name}: {e}")
 
 
-async def wait_until_warm(model_name: str, timeout: int = 900) -> bool:
+def _quantity(requests: dict, limits: dict, resource: str) -> str:
+    return str(requests.get(resource) or limits.get(resource) or "?")
+
+
+def _explain_unschedulable(model_name: str, pod, message: str) -> str:
+    """Turn the Kubernetes scheduler's message into something a user can act on."""
+    resources = pod.spec.containers[0].resources
+    req = (resources.requests if resources else None) or {}
+    lim = (resources.limits if resources else None) or {}
+
+    reasons = []
+    if "Insufficient memory" in message:
+        reasons.append(
+            f"not enough free memory (it asks for {_quantity(req, lim, 'memory')}). "
+            "Free some memory, or use a smaller model and lower the memory request "
+            "in its ModelConfig"
+        )
+    if "Insufficient nvidia.com/gpu" in message:
+        reasons.append(
+            "no free GPU that Kubernetes can use. Check the NVIDIA device plugin, "
+            "or change its ModelConfig to run on the CPU"
+        )
+    if "Insufficient cpu" in message:
+        reasons.append(
+            f"not enough free CPU (it asks for {_quantity(req, lim, 'cpu')}). "
+            "Free some CPU, or lower the CPU request in its ModelConfig"
+        )
+    if not reasons:
+        # e.g. taints, node affinity, volume problems: pass on what Kubernetes said
+        reasons.append(message.split(" preemption:")[0].strip().rstrip(".") or "no node accepts it")
+
+    return f"Model '{model_name}' can't start: {'; '.join(reasons)}."
+
+
+def _unschedulable_reason(model_name: str, grace: int) -> str | None:
     """
-    Poll until the model deployment is Ready, or timeout.
-    Returns True if warm, False if timed out.
+    Why Kubernetes can't place the model's pod on any node, or None if it can
+    (or if it has been trying for less than `grace` seconds).
+    Synchronous — call via asyncio.to_thread.
     """
     _load_kube_config()
-    apps_v1 = client.AppsV1Api()
+    pods = client.CoreV1Api().list_namespaced_pod(
+        namespace=NAMESPACE, label_selector=f"app=peag-{model_name}"
+    ).items
 
-    def _check_ready() -> bool:
-        dep = apps_v1.read_namespaced_deployment(
+    reason = None
+    for pod in pods:
+        if pod.metadata.deletion_timestamp:
+            continue
+        stuck = next(
+            (
+                c for c in (pod.status.conditions or [])
+                if c.type == "PodScheduled" and c.status == "False" and c.reason == "Unschedulable"
+            ),
+            None,
+        )
+        if stuck is None:
+            return None  # this pod has a node, so the model is on its way
+        age = (datetime.now(timezone.utc) - stuck.last_transition_time).total_seconds()
+        if age < grace:
+            return None
+        reason = _explain_unschedulable(model_name, pod, stuck.message or "")
+    return reason
+
+
+async def stop_if_unschedulable(model_name: str, grace: int = UNSCHEDULABLE_GRACE_SECONDS) -> str | None:
+    """
+    If the model's pod can't be placed on any node, remove it and return the reason.
+
+    Removing it matters: a pod left Pending would grab memory later, when nobody
+    is waiting for it, and would keep the resource requests it was created with
+    even after the ModelConfig is fixed. The next request starts a fresh one.
+    """
+    reason = await asyncio.to_thread(_unschedulable_reason, model_name, grace)
+    if reason:
+        logger.warning(reason)
+        _last_failure[model_name] = (time.monotonic(), reason)
+        await scale_to_zero(model_name)
+    return reason
+
+
+async def check_startup(model_name: str) -> bool:
+    """
+    Check once on a model that is starting. Returns True (and marks it warm) when
+    it is ready, False while it is still starting.
+    Raises ModelUnavailable if it is not going to start.
+    """
+    def _ready() -> bool:
+        _load_kube_config()
+        dep = client.AppsV1Api().read_namespaced_deployment(
             name=f"peag-{model_name}", namespace=NAMESPACE
         )
         return (dep.status.ready_replicas or 0) >= 1
 
+    try:
+        if await asyncio.to_thread(_ready):
+            set_state(model_name, ModelState.WARM)
+            logger.info(f"{model_name} is warm and ready")
+            return True
+        reason = await stop_if_unschedulable(model_name)
+    except ApiException as e:
+        if e.status == 404:
+            set_state(model_name, ModelState.COLD)
+            failed_at, reason = _last_failure.get(model_name, (0.0, ""))
+            if reason and time.monotonic() - failed_at < 15:
+                raise ModelUnavailable(reason)  # another request just found out why
+            # Otherwise it was removed by `peag set-model` or by hand
+            raise ModelUnavailable(
+                f"Model '{model_name}' was stopped while it was starting. Try again."
+            )
+        logger.warning(f"Could not check on {model_name}, will retry: {e.status} {e.reason}")
+        return False
+    except Exception as e:  # e.g. the API server is briefly unreachable
+        logger.warning(f"Could not check on {model_name}, will retry: {e}")
+        return False
+
+    if reason:
+        raise ModelUnavailable(reason)
+    return False
+
+
+async def wait_until_warm(model_name: str, timeout: int = 900) -> bool:
+    """
+    Poll until the model deployment is Ready, or timeout.
+    Returns True if warm, False if timed out.
+    Raises ModelUnavailable as soon as it is clear the model can't start.
+    """
     for _ in range(timeout // 5):
         await asyncio.sleep(5)
-        try:
-            ready = await asyncio.to_thread(_check_ready)
-            if ready:
-                set_state(model_name, ModelState.WARM)
-                logger.info(f"{model_name} is warm and ready")
-                return True
-        except ApiException:
-            pass
+        if await check_startup(model_name):
+            return True
 
     logger.warning(f"{model_name} did not become ready within {timeout}s")
     return False
+
+
+async def ensure_warm(model_name: str) -> None:
+    """Start the model if needed and wait for it. Raises ModelUnavailable on failure."""
+    state = get_state(model_name)
+    if state == ModelState.WARM:
+        return
+    if state == ModelState.COLD and not await spin_up(model_name):
+        raise ModelUnavailable(f"Model '{model_name}' could not be started. See the gateway logs.")
+    if not await wait_until_warm(model_name):
+        raise ModelUnavailable(f"Model '{model_name}' did not become ready in time. Try again shortly.")

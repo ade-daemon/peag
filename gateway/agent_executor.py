@@ -4,8 +4,8 @@ import logging
 from datetime import datetime, timezone
 from kubernetes import client, config as kube_config
 from kubernetes.client.rest import ApiException
-from state import get_state, ModelState, update_last_request
-from scheduler import spin_up, wait_until_warm
+from state import update_last_request
+from scheduler import ModelUnavailable, ensure_warm
 from task_intelligence import route
 
 logger = logging.getLogger(__name__)
@@ -563,14 +563,10 @@ async def run_agent(
     logger.info(f"Agent '{agent_name}' using model config: {config_name}")
 
     # ── Ensure model is warm ──────────────────────────────────────────────────────────────────────────
-    state = get_state(config_name)
-    if state == ModelState.COLD:
-        triggered = await spin_up(config_name)
-        if not triggered:
-            return {"error": f"Could not spin up model '{config_name}'"}
-        warm = await wait_until_warm(config_name, timeout=300)
-        if not warm:
-            return {"error": f"Model '{config_name}' timed out during warm-up"}
+    try:
+        await ensure_warm(config_name)
+    except ModelUnavailable as e:
+        return {"error": str(e)}
 
     # ── Get actual model name from config ─────────────────────────────────────────────────────────────────────────────
     from scheduler import _get_model_config
