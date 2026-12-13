@@ -519,7 +519,7 @@ spec:
       restartPolicy: OnFailure
       containers:
         - name: ollama
-          image: ollama/ollama:latest
+          image: ollama/ollama:0.40.22
           imagePullPolicy: IfNotPresent
           command:
             - sh

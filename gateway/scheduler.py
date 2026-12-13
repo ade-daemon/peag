@@ -1,5 +1,6 @@
 import logging
 import asyncio
+import os
 from kubernetes import client, config
 from kubernetes.client.rest import ApiException
 from state import ModelState, set_state
@@ -7,6 +8,8 @@ from state import ModelState, set_state
 logger = logging.getLogger(__name__)
 
 NAMESPACE = "ai"
+# Pinned so model pods match the image install.sh downloads models with.
+OLLAMA_IMAGE = os.getenv("PEAG_OLLAMA_IMAGE", "ollama/ollama:0.40.22")
 
 
 def _load_kube_config():
@@ -81,7 +84,7 @@ def _build_deployment(model_name: str, spec: dict) -> client.V1Deployment:
     if hardware == "gpu":
         lim["nvidia.com/gpu"] = resources.get("limits", {}).get("nvidia.com/gpu", "1")
 
-    image = "ollama/ollama:latest" if backend == "ollama" else "vllm/vllm-openai:latest"
+    image = OLLAMA_IMAGE if backend == "ollama" else "vllm/vllm-openai:latest"
 
     container = client.V1Container(
         name=model_name,

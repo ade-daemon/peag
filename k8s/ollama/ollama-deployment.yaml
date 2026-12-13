@@ -21,7 +21,7 @@ spec:
     spec:
       containers:
         - name: ollama
-          image: ollama/ollama:latest
+          image: ollama/ollama:0.40.22
           ports:
             - containerPort: 11434
               name: api
