@@ -483,8 +483,13 @@ tier_arg() {
   esac
 }
 
+# A dual-stack node lists an IPv4 and an IPv6 address: prefer IPv4, bracket IPv6 for URLs
 node_ip() {
-  kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}'
+  local ips ip
+  ips=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
+  ip=$(echo "$ips" | tr ' ' '\n' | grep -m1 -E '^[0-9]+(\.[0-9]+){3}$' || true)
+  [ -n "$ip" ] || ip="[${ips%% *}]"
+  echo "$ip"
 }
 
 # Download a tier's model into its volume, so the first request doesn't wait for it
@@ -637,8 +642,10 @@ download_models() {
 }
 
 print_success() {
-  local ip
-  ip=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
+  local ips ip
+  ips=$(kubectl get nodes -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
+  ip=$(echo "$ips" | tr ' ' '\n' | grep -m1 -E '^[0-9]+(\.[0-9]+){3}$' || true)
+  [ -n "$ip" ] || ip="[${ips%% *}]"
 
   echo ""
   echo -e "${GREEN}${BOLD}━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━${NC}"
