@@ -535,13 +535,11 @@ node_ip() {
 
 # Download a tier's model into its volume, so the first request doesn't wait for it
 download() {
-  local tier="$1" model hardware pvc job
+  local tier="$1" model pvc job
   model=$(kubectl get modelconfig "$tier" -n $NS -o jsonpath='{.spec.modelName}') \
     || die "No ModelConfig '$tier'."
-  hardware=$(kubectl get modelconfig "$tier" -n $NS -o jsonpath='{.spec.hardware}')
   # Same choice of volume as the gateway makes for the model pod (scheduler.py)
-  pvc=ollama-models-fast
-  [ "$hardware" = gpu ] && pvc=ollama-models-smart
+  pvc="ollama-models-$tier"
   job="peag-download-$tier"
 
   echo "Downloading $model for the $tier tier..."

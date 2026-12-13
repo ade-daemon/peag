@@ -83,11 +83,21 @@ def find_config_by_model_name(model_id: str) -> str | None:
         return None
 
 
+def _models_pvc(model_name: str, hardware: str) -> str:
+    """
+    The volume a model's weights live on. Each tier has its own, whatever it runs
+    on; `peag download` (install.sh) makes the same choice. Any other ModelConfig
+    shares the volume of the tier that usually runs on the same hardware.
+    """
+    if model_name in ("fast", "smart"):
+        return f"ollama-models-{model_name}"
+    return "ollama-models-smart" if hardware == "gpu" else "ollama-models-fast"
+
+
 def _build_deployment(model_name: str, spec: dict) -> client.V1Deployment:
     """Build a Kubernetes Deployment object for a model pod."""
     hardware = spec.get("hardware", "cpu")
-    # Pick the right PVC based on hardware type
-    pvc_name = "ollama-models-smart" if hardware == "gpu" else "ollama-models-fast"
+    pvc_name = _models_pvc(model_name, hardware)
     backend  = spec.get("backend", "ollama")
     resources = spec.get("resources", {})
     model_id = spec.get("modelName", model_name)
