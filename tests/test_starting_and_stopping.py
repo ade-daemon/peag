@@ -1,0 +1,307 @@
+"""Models start when they are needed and stop when they aren't."""
+import asyncio
+import os
+import subprocess
+import time
+
+import httpx
+import pytest
+
+import main
+import scheduler
+import state
+import watcher
+from conftest import AUTH, pending
+from state import ModelState
+
+NO_MEMORY = "0/1 nodes are available: 1 Insufficient memory. preemption: none."
+
+
+def data_lines(reply):
+    return [line for line in reply.text.split("\n") if line.startswith("data: ")]
+
+
+def ask_together(*models):
+    """Send several requests at the same moment."""
+    async def send():
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(main.app), base_url="http://peag", headers=AUTH
+        ) as http:
+            return await asyncio.gather(*(
+                http.post("/v1/chat/completions", json={
+                    "model": m, "messages": [{"role": "user", "content": "Say hi"}],
+                }) for m in models
+            ))
+    return asyncio.run(send())
+
+
+# ── Starting ─────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("stream", [False, True])
+def test_a_stopped_model_is_started(ask, cluster, redis, stream):
+    reply = ask("fast", stream=stream)
+    assert reply.status_code == 200 and "Hi" in reply.text
+    assert cluster.created == ["peag-fast"]
+    assert state.get_state("fast") == ModelState.WARM
+    assert pending(redis, "fast") == 0
+
+
+def test_a_stopped_model_is_started_for_open_webui(gateway, cluster):
+    reply = gateway.post("/api/chat", json={"model": "fast", "messages": []})
+    assert reply.json()["message"]["content"] == "Hi!"
+    assert cluster.created == ["peag-fast"]
+
+
+def test_requests_at_the_same_time_start_it_once(cluster):
+    replies = ask_together("fast", "fast", "qwen2.5:1.5b", "peag-auto")
+    assert [r.status_code for r in replies] == [200] * 4
+    assert cluster.created == ["peag-fast"]
+
+
+def test_a_slow_start_keeps_the_stream_open(ask, cluster, monkeypatch):
+    monkeypatch.setattr(main, "STREAM_HOLD_SECONDS", 0)
+    cluster.checks_until_ready = 3
+    reply = ask("fast", stream=True)
+    assert reply.headers["content-type"].startswith("text/event-stream")
+    assert ": fast is starting" in reply.text  # a comment, which clients skip
+    assert data_lines(reply)[-1] == "data: [DONE]"
+    assert "error" not in reply.text
+
+
+def test_a_model_can_be_set_to_answer_503_instead_of_waiting(ask, cluster):
+    cluster.configs["fast"]["coldStartBehaviour"] = "503"
+    reply = ask("fast")
+    assert reply.status_code == 503 and reply.headers["retry-after"] == "30"
+    assert cluster.created == ["peag-fast"]
+
+
+def test_a_model_that_is_shutting_down_is_started_again_afterwards(ask, cluster):
+    cluster.stopping("fast")
+    assert ask("fast").status_code == 200
+    assert cluster.created == ["peag-fast"]
+
+
+@pytest.mark.parametrize("path", ["/v1/chat/completions", "/api/chat"])
+def test_a_model_removed_behind_the_gateways_back_is_started_again(gateway, cluster, models, path):
+    cluster.running("fast")
+    cluster.remove("fast")  # peag set-model; the gateway still believes it runs
+    body = {"model": "fast", "messages": [{"role": "user", "content": "Say hi"}]}
+    assert gateway.post(path, json=body).status_code == 200
+    assert cluster.created == ["peag-fast"]
+    assert len(models.requests) == 1
+
+
+# ── When a model can't start ─────────────────────────────────────────────────
+
+@pytest.mark.parametrize("message, reason", [
+    (NO_MEMORY, "not enough free memory (it asks for 6Gi)"),
+    ("0/1 nodes are available: 1 Insufficient nvidia.com/gpu.", "no free GPU"),
+    ("0/1 nodes are available: 1 Insufficient cpu.", "not enough free CPU (it asks for 1)"),
+    ("0/1 nodes are available: 1 node(s) had untolerated taint.", "untolerated taint"),
+])
+@pytest.mark.parametrize("stream", [False, True])
+def test_the_reason_is_explained(ask, cluster, redis, message, reason, stream):
+    cluster.unschedulable = message
+    reply = ask("smart", stream=stream)
+    assert reply.status_code == 503
+    assert reason in reply.json()["error"]["message"]
+    assert cluster.deployments == {}  # or it would take the memory later, for nobody
+    assert pending(redis, "smart") == 0
+
+
+def test_open_webui_gets_the_reason_as_text(gateway, cluster):
+    cluster.unschedulable = NO_MEMORY
+    reply = gateway.post("/api/chat", json={"model": "smart", "messages": []})
+    assert reply.status_code == 503 and "not enough free memory" in reply.json()["error"]
+
+
+def test_everyone_waiting_gets_the_reason(cluster):
+    cluster.unschedulable = NO_MEMORY
+    for reply in ask_together("smart", "smart", "smart"):
+        assert reply.status_code == 503
+        assert "not enough free memory" in reply.json()["error"]["message"]
+
+
+def test_the_reason_reaches_a_request_that_finds_the_model_gone(cluster):
+    async def another_request_gives_up_first():
+        await scheduler.spin_up("smart")
+        await scheduler.stop_if_unschedulable("smart")
+        await scheduler.check_startup("smart")
+    cluster.unschedulable = NO_MEMORY
+    with pytest.raises(scheduler.ModelUnavailable, match="not enough free memory"):
+        asyncio.run(another_request_gives_up_first())
+
+
+def test_a_model_removed_while_it_starts(cluster):
+    async def start_and_remove():
+        await scheduler.spin_up("fast")
+        cluster.remove("fast")
+        await scheduler.check_startup("fast")
+    with pytest.raises(scheduler.ModelUnavailable, match="stopped while it was starting"):
+        asyncio.run(start_and_remove())
+
+
+def test_a_failure_after_the_stream_began_is_reported_in_it(ask, cluster, monkeypatch):
+    monkeypatch.setattr(main, "STREAM_HOLD_SECONDS", 0)
+    cluster.unschedulable = NO_MEMORY
+    reply = ask("smart", stream=True)
+    assert '"error"' in data_lines(reply)[-1] and "not enough free memory" in data_lines(reply)[-1]
+
+
+def test_kubernetes_not_answering(ask, gateway, cluster):
+    cluster.down = True
+    assert ask("fast").status_code == 503
+    assert gateway.get("/v1/models").status_code == 503
+
+
+# ── Replies ──────────────────────────────────────────────────────────────────
+
+def test_the_models_own_errors_are_passed_on(ask, cluster, models):
+    async def refuse(server, body):
+        return httpx.Response(400, json={"error": "does not support tools"})
+    cluster.running("fast")
+    models.respond = refuse
+    reply = ask("fast")
+    assert (reply.status_code, reply.json()) == (400, {"error": "does not support tools"})
+
+
+@pytest.mark.parametrize("error, status", [
+    (httpx.ReadTimeout("silent"), 504), (httpx.RemoteProtocolError("gone"), 503),
+])
+def test_a_model_that_fails_while_replying(ask, cluster, models, redis, error, status):
+    async def fail(server, body):
+        raise error
+    cluster.running("fast")
+    models.respond = fail
+    assert ask("fast").status_code == status
+    assert len(models.requests) == 1  # it may have done the work, so it isn't asked twice
+    assert pending(redis, "fast") == 0
+
+
+def test_the_model_stops_when_the_client_hangs_up(cluster, models, redis):
+    stopped = []
+
+    async def write_forever(server, body):
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            stopped.append(server)
+            raise
+
+    async def request_then_hang_up():
+        incoming = [{"type": "http.request", "body": b'{"model": "fast", "messages": []}'}]
+        sent = []
+
+        async def receive():
+            if incoming:
+                return incoming.pop()
+            while not models.requests:
+                await asyncio.sleep(1)
+            return {"type": "http.disconnect"}
+
+        async def send(message):
+            sent.append(message)
+
+        await asyncio.wait_for(main.app({
+            "type": "http", "method": "POST", "path": "/v1/chat/completions", "query_string": b"",
+            "headers": [(b"authorization", b"Bearer test-key")],
+        }, receive, send), timeout=10)
+
+    cluster.running("fast")
+    models.respond = write_forever
+    asyncio.run(request_then_hang_up())
+    assert stopped == ["fast"]
+    assert pending(redis, "fast") == 0
+
+
+def test_a_model_writing_a_long_reply_counts_as_in_use(ask, cluster, models, redis):
+    async def check_in_use(server, body):
+        redis.set("model:last_request:fast", "0")
+        await asyncio.sleep(60)
+        seen.append(state.get_last_request("fast"))
+        return httpx.Response(200, json={})
+    seen = []
+    cluster.running("fast")
+    models.respond = check_in_use
+    ask("fast")
+    assert seen[0] > 0
+
+
+# ── The idle watcher ─────────────────────────────────────────────────────────
+
+def watch(tier="fast", ttl=300):
+    asyncio.run(watcher._check_model(tier, ttl))
+
+
+def last_used(redis, seconds_ago, tier="fast"):
+    redis.set(f"model:last_request:{tier}", str(time.time() - seconds_ago))
+
+
+def test_an_idle_model_is_stopped(cluster, redis):
+    cluster.running("fast")
+    cluster.services.add("peag-fast")
+    last_used(redis, 301)
+    watch()
+    assert cluster.deployments == {} and state.get_state("fast") == ModelState.COLD
+    assert cluster.services == {"peag-fast"}  # a new one would be unreachable for a while
+
+
+def test_a_model_in_use_is_kept(cluster, redis):
+    cluster.running("fast")
+    last_used(redis, 200)
+    watch()
+    assert cluster.is_ready("fast")
+
+
+def test_a_running_model_is_tracked_again_after_redis_lost_everything(cluster, redis):
+    cluster.running("fast")
+    redis.data.clear()
+    watch()
+    assert state.get_state("fast") == ModelState.WARM
+    assert time.time() - state.get_last_request("fast") < 60  # idle time counts from now
+
+
+@pytest.mark.parametrize("recorded", [ModelState.WARM, ModelState.WARMING])
+def test_a_model_that_is_gone_is_marked_as_stopped(recorded):
+    state.set_state("fast", recorded)
+    watch()
+    assert state.get_state("fast") == ModelState.COLD
+
+
+def test_nothing_is_changed_while_kubernetes_does_not_answer(cluster, redis):
+    cluster.running("fast")
+    last_used(redis, 9999)
+    cluster.down = True
+    watch()
+    assert state.get_state("fast") == ModelState.WARM and cluster.is_ready("fast")
+
+
+# ── The model's pod ──────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("name, hardware, volume", [
+    ("fast", "cpu", "ollama-models-fast"),
+    ("smart", "cpu", "ollama-models-smart"),  # each tier keeps its own, whatever it runs on
+    ("fast", "gpu", "ollama-models-fast"),
+    ("custom", "gpu", "ollama-models-smart"),
+    ("custom", "cpu", "ollama-models-fast"),
+])
+def test_volumes(name, hardware, volume):
+    pod = scheduler._build_deployment(name, {"hardware": hardware}).spec.template.spec
+    assert pod.volumes[0].persistent_volume_claim.claim_name == volume
+
+
+@pytest.mark.parametrize("downloaded, pulls", [(True, ""), (False, "qwen2.5:1.5b")])
+def test_a_downloaded_model_starts_without_internet(tmp_path, downloaded, pulls):
+    ollama = tmp_path / "ollama"
+    ollama.write_text(f"""#!/bin/sh
+case "$1" in
+  show) {"exit 0" if downloaded else "exit 1"};;
+  pull) printf "$2" > {tmp_path}/pulled;;
+esac""")
+    ollama.chmod(0o755)
+    command = scheduler._build_deployment("fast", {"modelName": "qwen2.5:1.5b"}) \
+        .spec.template.spec.containers[0].command
+    env = {**os.environ, "PATH": f"{tmp_path}:{os.environ['PATH']}"}
+    subprocess.run(command, env=env, timeout=20, check=True)
+    pulled = tmp_path / "pulled"
+    assert (pulled.read_text() if pulled.exists() else "") == pulls

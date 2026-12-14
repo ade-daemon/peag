@@ -365,6 +365,16 @@ With PEAG's own models, data stays on your premises. An external MCP client may 
 
 ---
 
+## Development
+
+```bash
+tests/run.sh   # needs only Docker
+```
+
+Builds the gateway image and tests it against a simulated cluster and simulated models. GitHub does the same before it publishes a new image, and for pull requests.
+
+---
+
 ## License
 
 MIT — free to use, modify, and distribute.

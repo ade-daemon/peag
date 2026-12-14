@@ -7,7 +7,9 @@ on:
       - 'gateway/**'
       - 'k8s/**'
       - 'install.sh'
+      - 'tests/**'
       - '.github/workflows/**'
+  pull_request:  # tested, not published
 
 env:
   REGISTRY: ghcr.io
@@ -15,8 +17,9 @@ env:
 
 jobs:
   build-and-push:
-    name: Build and push gateway image
+    name: Test and publish gateway image
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: read
       packages: write
@@ -25,7 +28,12 @@ jobs:
       - name: Checkout code
         uses: actions/checkout@v4
 
+      # A failure here stops the job, so an image that fails is never published
+      - name: Build the image and test it
+        run: tests/run.sh
+
       - name: Log in to GitHub Container Registry
+        if: github.event_name == 'push'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -41,7 +49,9 @@ jobs:
             type=sha,prefix=sha-
             type=raw,value=latest,enable={{is_default_branch}}
 
-      - name: Build and push Docker image
+      # Reuses the layers that were just built and tested
+      - name: Push the image
+        if: github.event_name == 'push'
         uses: docker/build-push-action@v5
         with:
           context: ./gateway
@@ -79,7 +89,7 @@ jobs:
           echo "## PEAG Deploy Summary" >> $GITHUB_STEP_SUMMARY
           echo "| Job | Status |" >> $GITHUB_STEP_SUMMARY
           echo "|-----|--------|" >> $GITHUB_STEP_SUMMARY
-          echo "| Build & Push | ${{ needs.build-and-push.result }} |" >> $GITHUB_STEP_SUMMARY
+          echo "| Test & Publish | ${{ needs.build-and-push.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Lint K8s | ${{ needs.lint-k8s.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Commit | \`${{ github.sha }}\` |" >> $GITHUB_STEP_SUMMARY
           echo "| Image | \`ghcr.io/${{ env.IMAGE_NAME }}:latest\` |" >> $GITHUB_STEP_SUMMARY
