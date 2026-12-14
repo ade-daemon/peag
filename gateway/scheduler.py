@@ -96,9 +96,11 @@ def _models_pvc(model_name: str, hardware: str) -> str:
 
 # Start the Ollama server, make sure it has the model ($0), then keep running.
 # `ollama pull` needs the internet even when the model is already on the volume,
-# so only pull a model that isn't there.
+# so only pull a model that isn't there. The trap passes on Kubernetes' stop signal;
+# without it the pod lingers (and keeps its memory) for another 30 seconds.
 _START_OLLAMA = """
 ollama serve &
+trap "kill $!; wait" TERM
 until ollama list >/dev/null 2>&1; do sleep 1; done
 ollama show "$0" >/dev/null 2>&1 || ollama pull "$0" || exit 1
 wait
@@ -222,10 +224,33 @@ def _build_service(model_name: str) -> client.V1Service:
     )
 
 
+async def _wait_until_deleted(model_name: str, deployment, timeout: int = 60):
+    """
+    If the deployment is being deleted (the model was idle and its pod is still
+    shutting down), wait until it is gone. Returns the deployment if one remains.
+    """
+    apps_v1 = client.AppsV1Api()
+    start = time.monotonic()
+    while deployment.metadata.deletion_timestamp:
+        if time.monotonic() - start > timeout:
+            raise ModelUnavailable(f"Model '{model_name}' is still shutting down. Try again shortly.")
+        await asyncio.sleep(1)
+        try:
+            deployment = await asyncio.to_thread(
+                apps_v1.read_namespaced_deployment,
+                name=f"peag-{model_name}", namespace=NAMESPACE
+            )
+        except ApiException as e:
+            if e.status != 404:
+                raise
+            return None
+    return deployment
+
+
 async def spin_up(model_name: str) -> bool:
     """
     Spin up a model deployment and service.
-    Returns True if spin-up was triggered, False if already running or no ModelConfig.
+    Returns True if the model is starting, False if it has no ModelConfig or on an error.
     """
     spec = _get_model_config(model_name)
     if not spec:
@@ -239,23 +264,31 @@ async def spin_up(model_name: str) -> bool:
 
         # Check if deployment already exists
         try:
-            await asyncio.to_thread(
+            existing = await asyncio.to_thread(
                 apps_v1.read_namespaced_deployment,
                 name=f"peag-{model_name}", namespace=NAMESPACE
             )
-            logger.info(f"Deployment for {model_name} already exists — ensuring state is WARMING")
-            set_state(model_name, ModelState.WARMING)
-            return True
+            if existing.metadata.deletion_timestamp:
+                logger.info(f"{model_name} is still shutting down — starting it again after that")
+                existing = await _wait_until_deleted(model_name, existing)
+            if existing:
+                logger.info(f"Deployment for {model_name} already exists — ensuring state is WARMING")
+                set_state(model_name, ModelState.WARMING)
+                return True
         except ApiException as e:
             if e.status != 404:
                 raise
 
         # Create deployment
         deployment = _build_deployment(model_name, spec)
-        await asyncio.to_thread(
-            apps_v1.create_namespaced_deployment, namespace=NAMESPACE, body=deployment
-        )
-        logger.info(f"Deployment created for {model_name} — state: warming")
+        try:
+            await asyncio.to_thread(
+                apps_v1.create_namespaced_deployment, namespace=NAMESPACE, body=deployment
+            )
+            logger.info(f"Deployment created for {model_name} — state: warming")
+        except ApiException as e:
+            if e.status != 409:  # 409 = another request just created it, fine
+                raise
 
         # Create service so gateway can route to this model
         service = _build_service(model_name)
@@ -271,6 +304,8 @@ async def spin_up(model_name: str) -> bool:
         set_state(model_name, ModelState.WARMING)
         return True
 
+    except ModelUnavailable:
+        raise
     except Exception as e:
         logger.error(f"spin_up failed for {model_name}: {e}")
         set_state(model_name, ModelState.COLD)
@@ -278,11 +313,16 @@ async def spin_up(model_name: str) -> bool:
 
 
 async def scale_to_zero(model_name: str) -> None:
-    """Delete the model deployment and service — scales to absolute zero."""
+    """
+    Delete the model deployment — scales to absolute zero.
+
+    The service stays. A new one would get a new IP address, and cluster DNS keeps
+    returning the old one for up to 30 seconds, so a model that is started again
+    soon after it stopped would be unreachable.
+    """
     try:
         _load_kube_config()
         apps_v1 = client.AppsV1Api()
-        v1 = client.CoreV1Api()
 
         # Delete deployment
         await asyncio.to_thread(
@@ -292,17 +332,6 @@ async def scale_to_zero(model_name: str) -> None:
             body=client.V1DeleteOptions(propagation_policy="Foreground"),
         )
         logger.info(f"Deployment deleted for {model_name} — state: cold")
-
-        # Delete service
-        try:
-            await asyncio.to_thread(
-                v1.delete_namespaced_service,
-                name=f"peag-{model_name}", namespace=NAMESPACE
-            )
-            logger.info(f"Service deleted for {model_name}")
-        except ApiException as e:
-            if e.status != 404:
-                logger.warning(f"Service deletion failed for {model_name}: {e}")
 
         set_state(model_name, ModelState.COLD)
 

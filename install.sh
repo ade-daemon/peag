@@ -358,7 +358,7 @@ apply_modelconfig() {
   local previous
   previous=$(kubectl get modelconfig "$tier" -n $NS -o jsonpath='{.spec.modelName}' 2>/dev/null || true)
   if [ -n "$previous" ] && [ "$previous" != "$model" ]; then
-    kubectl delete deployment,service "peag-$tier" -n $NS --ignore-not-found >/dev/null
+    kubectl delete deployment "peag-$tier" -n $NS --ignore-not-found >/dev/null
   fi
 
   kubectl apply -f - <<EOF
@@ -646,7 +646,7 @@ case "$1" in
     tier_arg "$2"
     kubectl patch modelconfig "$2" -n $NS --type=merge -p "{\"spec\":{\"modelName\":\"$3\"}}" >/dev/null
     # The running pod serves the old model; the gateway starts a new one on the next request
-    kubectl delete deployment,service "peag-$2" -n $NS --ignore-not-found >/dev/null
+    kubectl delete deployment "peag-$2" -n $NS --ignore-not-found >/dev/null
     download "$2"
     echo "The $2 tier now uses $3. Its memory limits are unchanged: kubectl edit modelconfig $2 -n $NS"
     ;;
