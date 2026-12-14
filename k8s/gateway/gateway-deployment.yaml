@@ -20,6 +20,13 @@ spec:
         env: local
     spec:
       serviceAccountName: peag-gateway
+      # Look up full names (ollama.ai.svc.cluster.local) as they are first. By default
+      # the network's own search domains are tried before that, and if its DNS server
+      # doesn't answer, that takes 5 seconds each time.
+      dnsConfig:
+        options:
+          - name: ndots
+            value: "1"
       containers:
         - name: peag-gateway
           # install.sh replaces this with the exact version (digest) it installs

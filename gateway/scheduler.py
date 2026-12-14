@@ -55,32 +55,40 @@ def _get_model_config(model_name: str) -> dict | None:
         return None
 
 
-def find_config_by_model_name(model_id: str) -> str | None:
-    """
-    Given an actual model name (e.g. 'tinyllama'), find the ModelConfig
-    name that references it (e.g. 'phi3').
-    Returns the ModelConfig name or None if not found.
-    """
+def list_model_configs() -> list[dict]:
+    """All ModelConfigs in the cluster. Raises ModelUnavailable if they can't be read."""
     try:
         _load_kube_config()
-        custom = client.CustomObjectsApi()
-        configs = custom.list_namespaced_custom_object(
+        return client.CustomObjectsApi().list_namespaced_custom_object(
             group="peag.io",
             version="v1alpha1",
             namespace=NAMESPACE,
             plural="modelconfigs",
-        )
-        for mc in configs.get("items", []):
-            spec = mc.get("spec", {})
-            if spec.get("modelName", "") == model_id:
-                return mc["metadata"]["name"]
-            # Also match by config name directly
-            if mc["metadata"]["name"] == model_id:
-                return mc["metadata"]["name"]
-        return None
+        ).get("items", [])
     except Exception as e:
-        logger.error(f"find_config_by_model_name error: {e}")
-        return None
+        logger.error(f"Failed to list ModelConfigs: {e}")
+        raise ModelUnavailable("PEAG couldn't look up its models. Try again shortly.")
+
+
+def backend_model(mc: dict) -> str:
+    """The Ollama model a ModelConfig runs, e.g. "qwen2.5:1.5b"."""
+    return mc.get("spec", {}).get("modelName") or mc["metadata"]["name"]
+
+
+def find_model(name: str) -> tuple[str, str] | None:
+    """
+    Find a model by ModelConfig name ("fast") or by the model it runs ("qwen2.5:1.5b").
+    Returns both, or None. As in Ollama, "llama3" and "llama3:latest" are the same.
+    """
+    name = name.removesuffix(":latest")
+    configs = list_model_configs()
+    for mc in configs:
+        if mc["metadata"]["name"] == name:
+            return name, backend_model(mc)
+    for mc in configs:
+        if backend_model(mc).removesuffix(":latest") == name:
+            return mc["metadata"]["name"], backend_model(mc)
+    return None
 
 
 def _models_pvc(model_name: str, hardware: str) -> str:

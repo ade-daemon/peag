@@ -233,7 +233,15 @@ Agent Studio asks for a key on first use and remembers it in the browser.
 
 ## OpenAI-compatible tools
 
-PEAG works with any tool built for the OpenAI API. Use your PEAG API key wherever a key is asked for:
+PEAG works with any tool built for the OpenAI API. Use your PEAG API key wherever a key is asked for.
+
+For the model, use any of these (`GET /v1/models` lists them):
+
+| Model | What answers |
+|-------|--------------|
+| `peag-auto` | PEAG picks the fast or the smart model to suit the request |
+| `fast`, `smart` | That tier, whichever model it runs at the moment |
+| A model's own name, e.g. `qwen2.5:1.5b` | The tier that runs that model |
 
 **Claude Code:**
 ```bash
@@ -243,15 +251,15 @@ claude
 ```
 
 **Cursor:**
-- Settings → Models → Override OpenAI Base URL → `http://your-peag:30800`, and set the OpenAI API key to your PEAG key
+- Settings → Models → Override OpenAI Base URL → `http://your-peag:30800/v1`, and set the OpenAI API key to your PEAG key
 
 **Continue.dev:**
 ```json
 {
   "models": [{
     "provider": "openai",
-    "model": "deepseek-coder",
-    "apiBase": "http://your-peag:30800",
+    "model": "peag-auto",
+    "apiBase": "http://your-peag:30800/v1",
     "apiKey": "<your PEAG API key>"
   }]
 }
@@ -263,7 +271,7 @@ import os
 from openai import OpenAI
 
 client = OpenAI(
-    base_url="http://your-peag:30800",
+    base_url="http://your-peag:30800/v1",
     api_key=os.environ["PEAG_API_KEY"]
 )
 
@@ -295,7 +303,8 @@ peag stop                           # Stop PEAG
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | GET | `/health` | Health check |
-| GET | `/api/tags` | List available models |
+| GET | `/v1/models` | List available models (OpenAI format) |
+| GET | `/api/tags` | List available models (Ollama format) |
 | GET | `/api/version` | Ollama-compatible version info |
 | POST | `/v1/chat/completions` | OpenAI-compatible chat |
 | POST | `/v1/chat/completions/auto` | Auto-routed chat |

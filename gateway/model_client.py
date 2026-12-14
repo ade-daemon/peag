@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 # How long a model may stay silent before the request fails. A reply that isn't
 # streamed arrives in one piece, so this has to cover writing all of it on a CPU.
 REPLY_TIMEOUT_SECONDS = int(os.getenv("PEAG_REPLY_TIMEOUT_SECONDS", "1800"))
-CONNECT_TIMEOUT_SECONDS = 5  # a pod in the same cluster answers at once, or is gone
+CONNECT_TIMEOUT_SECONDS = 10  # includes the DNS lookup, where one lost packet costs 5 seconds
 KEEP_ALIVE_SECONDS = 10  # must stay well below the shortest idleTTLSeconds (30)
 
 

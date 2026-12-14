@@ -15,9 +15,10 @@ from state import (
 )
 from model_client import REPLY_TIMEOUT_SECONDS, model_client
 from scheduler import (
-    UNSCHEDULABLE_GRACE_SECONDS, ModelUnavailable, check_startup, ensure_warm, spin_up,
-    wait_until_warm, _get_model_config
+    UNSCHEDULABLE_GRACE_SECONDS, ModelUnavailable, backend_model, check_startup, ensure_warm,
+    find_model, list_model_configs, spin_up, wait_until_warm, _get_model_config
 )
+from task_intelligence import extract_prompt, route
 
 logging.basicConfig(
     level=logging.INFO,
@@ -44,6 +45,10 @@ app.add_middleware(
 )
 
 
+# Paths whose clients expect errors in OpenAI's format
+OPENAI_PATHS = ("/v1/chat/", "/v1/models")
+
+
 def _openai_error(message: str, status_code: int) -> dict:
     """The "error" object OpenAI clients read the reason for a failure from."""
     kind = "server_error" if status_code >= 500 else "invalid_request_error"
@@ -52,7 +57,7 @@ def _openai_error(message: str, status_code: int) -> dict:
 
 @app.exception_handler(ModelUnavailable)
 async def model_unavailable(request: Request, exc: ModelUnavailable):
-    if request.url.path.startswith("/v1/chat/"):
+    if request.url.path.startswith(OPENAI_PATHS):
         error = _openai_error(str(exc), 503)
     else:
         error = str(exc)  # what Ollama clients such as Open WebUI show to the user
@@ -61,7 +66,7 @@ async def model_unavailable(request: Request, exc: ModelUnavailable):
 
 @app.exception_handler(HTTPException)
 async def http_error(request: Request, exc: HTTPException):
-    if not request.url.path.startswith("/v1/chat/"):
+    if not request.url.path.startswith(OPENAI_PATHS):
         return await http_exception_handler(request, exc)
     return JSONResponse(
         {"detail": exc.detail, "error": _openai_error(str(exc.detail), exc.status_code)},
@@ -92,18 +97,71 @@ async def model_state(model_name: str):
     return {"model": model_name, "state": state.value}
 
 
+# ── Finding the model a client asked for ──────────────────────────────────────
+AUTO_MODEL = "peag-auto"  # lets PEAG pick the model that suits the prompt
+
+
+def _choose_model(name: str, messages: list) -> tuple[str, str] | None:
+    """The ModelConfig for a requested model and the Ollama model it runs, or None."""
+    if name.removesuffix(":latest") == AUTO_MODEL:
+        task_type, name, complexity = route(extract_prompt(messages) or "", is_agent=False)
+        logger.info(f"{AUTO_MODEL}: task={task_type} complexity={complexity} → {name}")
+    return find_model(name)
+
+
+def _openai_model_ids() -> list[str]:
+    """Every name /v1/chat/completions accepts: peag-auto, the tiers, and what they run."""
+    configs = list_model_configs()
+    names = [AUTO_MODEL, *(mc["metadata"]["name"] for mc in configs), *map(backend_model, configs)]
+    return list(dict.fromkeys(names))  # two tiers can run the same model
+
+
+def _openai_model(model_id: str) -> dict:
+    return {"id": model_id, "object": "model", "created": 0, "owned_by": "peag"}
+
+
+@app.get("/v1/models")
+async def openai_models():
+    """OpenAI clients call this to list the available models."""
+    ids = await asyncio.to_thread(_openai_model_ids)
+    return {"object": "list", "data": [_openai_model(i) for i in ids]}
+
+
+@app.get("/v1/models/{model_id:path}")
+async def openai_model(model_id: str):
+    ids = await asyncio.to_thread(_openai_model_ids)
+    if model_id.removesuffix(":latest") not in [i.removesuffix(":latest") for i in ids]:
+        raise HTTPException(status_code=404, detail=f"There is no model '{model_id}'.")
+    return _openai_model(model_id)
+
+
 # ── Main inference endpoint — OpenAI-compatible ───────────────────────────────
 @app.post("/v1/chat/completions")
 async def chat_completions(request: Request):
     body = await request.json()
-    model_name = body.get("model")
+    requested = body.get("model")
 
-    if not model_name:
+    if not requested or not isinstance(requested, str):
         raise HTTPException(status_code=400, detail="model field is required")
 
-    logger.info(f"Request for model: {model_name}")
+    return await _chat(requested, body, request)
+
+
+async def _chat(requested: str, body: dict, request: Request):
+    found = await asyncio.to_thread(_choose_model, requested, body.get("messages") or [])
+    if not found:
+        available = ", ".join(await asyncio.to_thread(_openai_model_ids))
+        raise HTTPException(
+            status_code=404,
+            detail=f"There is no model '{requested}'. Available models: {available}",
+        )
+    model_name, actual_model = found
+    logger.info(f"Request for model: {requested} → {model_name} ({actual_model})")
+    body = {**body, "model": actual_model}
 
     state = get_state(model_name)
+    start_type = "auto" if requested.removesuffix(":latest") == AUTO_MODEL else state.value
+    REQUEST_COUNTER.labels(model=actual_model, start_type=start_type).inc()
     increment_pending(model_name)
     update_last_request(model_name)
 
@@ -162,22 +220,6 @@ async def api_tags():
     Open WebUI calls this to list available models.
     We return all models defined in ModelConfigs so the UI shows them.
     """
-    from scheduler import _get_model_config
-    from kubernetes import client, config as kube_config
-
-    try:
-        kube_config.load_incluster_config()
-    except Exception:
-        kube_config.load_kube_config()
-
-    custom = client.CustomObjectsApi()
-    configs = custom.list_namespaced_custom_object(
-        group="peag.io",
-        version="v1alpha1",
-        namespace="ai",
-        plural="modelconfigs",
-    )
-
     models = [
         {
             "name": "peag-auto:latest",
@@ -193,10 +235,8 @@ async def api_tags():
         }
     ]
 
-    for mc in configs.get("items", []):
-        spec = mc.get("spec", {})
-        name = mc["metadata"]["name"]
-        model_id = spec.get("modelName", name)
+    for mc in await asyncio.to_thread(list_model_configs):
+        model_id = backend_model(mc)
         # Ollama names are "name:tag"; only default the tag when there isn't one
         # (otherwise "qwen2.5:1.5b" would be listed as "qwen2.5:1.5b:latest").
         tagged = model_id if ":" in model_id else f"{model_id}:latest"
@@ -232,55 +272,26 @@ async def ollama_passthrough(path: str, request: Request):
     """
     body = await request.body()
 
-    # Try to extract model name from body
-    model_name = None
     config_name = None
-    try:
-        import json
-        parsed = json.loads(body)
-        model_name = parsed.get("model")
-    except Exception:
-        pass
+    target = f"http://ollama.ai.svc.cluster.local:{OLLAMA_PORT}"  # unless a tier has the model
 
-    if model_name:
-        # Strip :latest suffix
-        model_name = model_name.replace(":latest", "")
-        
-        # peag-auto — route through task intelligence
-        if model_name == "peag-auto":
-            body_json = json.loads(body)
-            messages = body_json.get("messages", [])
-            from task_intelligence import route, extract_prompt
-            prompt = extract_prompt(messages)
-            task_type, config_name, complexity = route(prompt, is_agent=False)
-            mc_spec = _get_model_config(config_name)
-            actual_model = mc_spec.get("modelName", config_name) if mc_spec else config_name
-            body_json["model"] = actual_model
-            logger.info(f"peag-auto: task={task_type} complexity={complexity} → {config_name} ({actual_model})")
+    try:
+        parsed = json.loads(body)
+        requested = parsed.get("model")
+    except (ValueError, AttributeError):
+        requested = None  # no body, or not one that names a model
+
+    if requested:
+        found = await asyncio.to_thread(_choose_model, requested, parsed.get("messages") or [])
+        if found:
+            config_name, actual_model = found
             await ensure_warm(config_name)
             update_last_request(config_name)
-            body = json.dumps(body_json).encode()
-            target_url = f"{model_url(config_name)}/api/{path}"
-            return await _relay(
-                request, config_name, request.method, target_url,
-                content=body, headers={"Content-Type": "application/json"},
-            )
-        
-        # Find the ModelConfig that owns this model
-        from scheduler import find_config_by_model_name
-        config_name = find_config_by_model_name(model_name)
-        if config_name:
-            await ensure_warm(config_name)
-            update_last_request(config_name)
-            target_url = f"{model_url(config_name)}/api/{path}"
-        else:
-            target_url = f"http://ollama.ai.svc.cluster.local:{OLLAMA_PORT}/api/{path}"
-    else:
-        # No model specified — route to the static Ollama deployment
-        target_url = f"http://ollama.ai.svc.cluster.local:{OLLAMA_PORT}/api/{path}"
+            body = json.dumps({**parsed, "model": actual_model}).encode()
+            target = model_url(config_name)
 
     return await _relay(
-        request, config_name, request.method, target_url,
+        request, config_name, request.method, f"{target}/api/{path}",
         content=body, headers={"Content-Type": "application/json"},
     )
 
@@ -345,18 +356,6 @@ async def _relay(request: Request, model_name: str | None, method: str, url: str
     return _RelayResponse(reply, connection)
 
 
-def _with_backend_model(model_name: str, body: dict) -> dict:
-    """
-    Clients address models by ModelConfig name ("fast"); the backend only
-    knows the underlying model ("tinyllama"), so translate before forwarding.
-    """
-    if body.get("model") == model_name:
-        mc_spec = _get_model_config(model_name)
-        if mc_spec and mc_spec.get("modelName"):
-            return {**body, "model": mc_spec["modelName"]}
-    return body
-
-
 async def _wait_for_disconnect(request: Request) -> None:
     # Not request.is_disconnected(): behind an HTTP middleware it never sees it
     while (await request.receive())["type"] != "http.disconnect":
@@ -364,10 +363,10 @@ async def _wait_for_disconnect(request: Request) -> None:
 
 
 async def _proxy_request(model_name: str, body: dict, request: Request):
-    """Forward a chat completion request to the model's pod."""
+    """Forward a chat completion request, whose "model" is the Ollama model, to its pod."""
     return await _relay(
         request, model_name, "POST", f"{model_url(model_name)}/v1/chat/completions",
-        json=_with_backend_model(model_name, body),
+        json=body,
     )
 
 
@@ -392,7 +391,6 @@ async def _stream_when_ready(model_name: str, body: dict, request: Request, time
         await asyncio.sleep(2)
 
     target = f"{model_url(model_name)}/v1/chat/completions"
-    payload = _with_backend_model(model_name, body)
 
     async def stream_response():
         try:
@@ -405,7 +403,7 @@ async def _stream_when_ready(model_name: str, body: dict, request: Request, time
                 await asyncio.sleep(3)
 
             async with model_client(model_name) as http:
-                async with http.stream("POST", target, json=payload) as resp:
+                async with http.stream("POST", target, json=body) as resp:
                     if resp.status_code != 200:
                         reason = (await resp.aread()).decode(errors="replace")[:500]
                         raise ModelUnavailable(f"Model '{model_name}' returned an error: {reason}")
@@ -445,7 +443,7 @@ import time as time_module
 REQUEST_COUNTER = Counter(
     "peag_requests_total",
     "Total requests handled by PEAG",
-    ["model", "start_type"]  # start_type: cold | warm | warming
+    ["model", "start_type"]  # start_type: cold | warm | warming, or auto for peag-auto
 )
 
 # Track cold-start latency — the key metric for the demo
@@ -474,52 +472,10 @@ async def auto_chat_completions(request: Request):
     OpenAI-compatible endpoint that automatically selects the right model
     based on the prompt content. Clients don't need to specify a model.
     """
-    from task_intelligence import route, extract_prompt
-
     body = await request.json()
-    messages = body.get("messages", [])
-    prompt = extract_prompt(messages)
-
-    if not prompt:
+    if not extract_prompt(body.get("messages") or []):
         raise HTTPException(status_code=400, detail="No user message found")
-
-    task_type, model_name, complexity = route(prompt, is_agent=False)
-    logger.info(f"Task intelligence: type={task_type} complexity={complexity} model={model_name}")
-
-    # Resolve actual model identifier from ModelConfig
-    mc_spec = _get_model_config(model_name)
-    actual_model = mc_spec.get("modelName", model_name) if mc_spec else model_name
-    body["model"] = actual_model
-    logger.info(f"Resolved model: {model_name} → {actual_model}")
-    logger.info(f"Auto-routing: task={task_type} → model={actual_model}")
-
-    # Add classification metadata to the request for metrics
-    REQUEST_COUNTER.labels(model=actual_model, start_type="auto").inc()
-    update_last_request(model_name)
-    increment_pending(model_name)
-
-    try:
-        state = get_state(model_name)
-
-        if state == ModelState.COLD:
-            await spin_up(model_name)
-            warm = await wait_until_warm(model_name, timeout=300)
-            if not warm:
-                raise HTTPException(
-                    status_code=503,
-                    detail=f"Model {model_name} timed out during cold start"
-                )
-        elif state == ModelState.WARMING:
-            warm = await wait_until_warm(model_name)
-            if not warm:
-                raise HTTPException(status_code=503, detail="Model not ready")
-
-        return await _proxy_request(model_name, body, request)
-
-    finally:
-        decrement_pending(model_name)
-
-
+    return await _chat(AUTO_MODEL, body, request)
 
 
 @app.get("/")
@@ -530,7 +486,7 @@ async def root():
         "status": "running",
         "endpoints": {
             "health": "/health",
-            "models": "/api/tags",
+            "models": "/v1/models",
             "chat": "/v1/chat/completions",
             "auto_chat": "/v1/chat/completions/auto",
             "docs": "/docs"
