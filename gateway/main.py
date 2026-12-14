@@ -460,6 +460,8 @@ async def _stream_when_ready(model_name: str, body: dict, request: Request, time
 async def start_watcher():
     from watcher import run_watcher
     from agent_scheduler import run_agent_scheduler
+    from state import redis_client
+    await asyncio.to_thread(redis_client.connect, wait=3)  # carries on without it after that
     asyncio.create_task(run_watcher())
     asyncio.create_task(run_agent_scheduler())
     logger.info("Idle watcher and agent scheduler started")

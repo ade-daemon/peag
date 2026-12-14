@@ -112,9 +112,9 @@ async def _check_model(model_name: str, idle_ttl: int) -> None:
     last_request = get_last_request(model_name)
 
     if last_request is None:
-        # Warm but never received a request — scale down immediately
-        logger.info(f"{model_name} is warm but has no request history — scaling to zero")
-        await scale_to_zero(model_name)
+        # Unknown, perhaps because Redis just went away: the model may be in use
+        logger.info(f"{model_name} has no request history — counting its idle time from now")
+        update_last_request(model_name)
         return
 
     idle_seconds = time.time() - last_request

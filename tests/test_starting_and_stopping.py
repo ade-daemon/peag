@@ -261,6 +261,12 @@ def test_a_running_model_is_tracked_again_after_redis_lost_everything(cluster, r
     assert time.time() - state.get_last_request("fast") < 60  # idle time counts from now
 
 
+def test_a_model_is_kept_if_its_last_use_is_unknown(cluster, redis):
+    cluster.running("fast")  # and Redis went away just after answering that
+    watch()
+    assert cluster.is_ready("fast")
+
+
 @pytest.mark.parametrize("recorded", [ModelState.WARM, ModelState.WARMING])
 def test_a_model_that_is_gone_is_marked_as_stopped(recorded):
     state.set_state("fast", recorded)

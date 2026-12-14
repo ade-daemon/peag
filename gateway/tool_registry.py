@@ -25,17 +25,9 @@ import json
 import logging
 from typing import Optional
 
-import redis
+from state import redis_client
 
 logger = logging.getLogger(__name__)
-
-# ── Redis connection ──────────────────────────────────────────────────────────
-
-redis_client = redis.Redis(
-    host="redis.ai.svc.cluster.local",
-    port=6379,
-    decode_responses=True,
-)
 
 # ── Built-in tool catalogue ───────────────────────────────────────────────────
 # These are always available. Custom tools can be added via the API.

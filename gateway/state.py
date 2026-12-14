@@ -1,6 +1,11 @@
-import redis
 import logging
+import threading
+import time
 from enum import Enum
+
+import redis
+from redis.backoff import NoBackoff
+from redis.retry import Retry
 
 logger = logging.getLogger(__name__)
 
@@ -12,11 +17,56 @@ class ModelState(str, Enum):
 
 # ── Redis connection ──────────────────────────────────────────────────────────
 # redis.ai.svc.cluster.local is the DNS name of our Redis service inside the cluster
-redis_client = redis.Redis(
-    host="redis.ai.svc.cluster.local",
-    port=6379,
-    decode_responses=True,  # return strings not bytes
-)
+class _Redis(redis.Redis):
+    """
+    Commands run on the event loop, so waiting for Redis would freeze the whole
+    gateway: after a reboot, for instance, the gateway is often up first. While Redis
+    can't be reached, commands fail at once and a thread keeps trying to reach it.
+    """
+
+    def __init__(self, host: str, port: int):
+        super().__init__(
+            host=host, port=port,
+            decode_responses=True,  # return strings not bytes
+            socket_connect_timeout=2, socket_timeout=2, retry=Retry(NoBackoff(), 0),
+        )
+        self._reachable = threading.Event()
+        self._connecting = threading.Lock()
+
+    def execute_command(self, *args, **options):
+        if not self._reachable.is_set():
+            self.connect()
+            raise redis.ConnectionError("Redis can't be reached at the moment")
+        try:
+            return super().execute_command(*args, **options)
+        except (redis.ConnectionError, redis.TimeoutError):
+            self._reachable.clear()
+            self.connect()
+            raise
+
+    def connect(self, wait: float = 0) -> None:
+        """Reach Redis in the background, unless that is happening already. Can wait for it."""
+        if self._connecting.acquire(blocking=False):
+            threading.Thread(target=self._keep_trying, daemon=True).start()
+        if wait:
+            self._reachable.wait(wait)
+
+    def _keep_trying(self) -> None:
+        try:
+            while True:
+                try:
+                    super().execute_command("PING")
+                    break
+                except Exception as e:
+                    logger.warning(f"Can't reach Redis, trying again: {e}")
+                    time.sleep(1)
+            self._reachable.set()
+            logger.info("Connected to Redis")
+        finally:
+            self._connecting.release()
+
+
+redis_client = _Redis("redis.ai.svc.cluster.local", 6379)
 
 # Redis only caches what Kubernetes knows: the idle watcher (watcher.py) compares
 # each model's state with its deployment every 30 seconds and corrects it. States
@@ -47,7 +97,6 @@ def set_state(model_name: str, state: ModelState) -> None:
 def update_last_request(model_name: str) -> None:
     """Record the time of the last request — used by the idle watcher."""
     try:
-        import time
         redis_client.set(f"model:last_request:{model_name}", str(time.time()))
     except Exception as e:
         logger.error(f"Redis update_last_request error for {model_name}: {e}")
