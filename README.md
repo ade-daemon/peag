@@ -371,7 +371,7 @@ With PEAG's own models, data stays on your premises. An external MCP client may 
 tests/run.sh   # needs only Docker
 ```
 
-Builds the gateway image and tests it against a simulated cluster and simulated models. GitHub does the same before it publishes a new image, and for pull requests.
+Builds the gateway image and tests it against a simulated cluster and simulated models. GitHub does the same for every branch and pull request, and publishes the image from main if it passes. The installer reads `install.sh` and `k8s/` straight from main, so test changes on a branch first.
 
 ---
 

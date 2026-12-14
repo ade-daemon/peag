@@ -1,15 +1,16 @@
 name: PEAG CI/CD
 
+# Every branch is tested; only main is published
 on:
   push:
-    branches: [main]
+    branches: ['**']
     paths:
       - 'gateway/**'
       - 'k8s/**'
       - 'install.sh'
       - 'tests/**'
       - '.github/workflows/**'
-  pull_request:  # tested, not published
+  pull_request:
 
 env:
   REGISTRY: ghcr.io
@@ -33,7 +34,7 @@ jobs:
         run: tests/run.sh
 
       - name: Log in to GitHub Container Registry
-        if: github.event_name == 'push'
+        if: github.ref == 'refs/heads/main'
         uses: docker/login-action@v3
         with:
           registry: ghcr.io
@@ -51,7 +52,7 @@ jobs:
 
       # Reuses the layers that were just built and tested
       - name: Push the image
-        if: github.event_name == 'push'
+        if: github.ref == 'refs/heads/main'
         uses: docker/build-push-action@v5
         with:
           context: ./gateway
@@ -92,4 +93,4 @@ jobs:
           echo "| Test & Publish | ${{ needs.build-and-push.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Lint K8s | ${{ needs.lint-k8s.result }} |" >> $GITHUB_STEP_SUMMARY
           echo "| Commit | \`${{ github.sha }}\` |" >> $GITHUB_STEP_SUMMARY
-          echo "| Image | \`ghcr.io/${{ env.IMAGE_NAME }}:latest\` |" >> $GITHUB_STEP_SUMMARY
+          echo "| Published | ${{ github.ref == 'refs/heads/main' && needs.build-and-push.result == 'success' && 'yes' || 'no' }} |" >> $GITHUB_STEP_SUMMARY
