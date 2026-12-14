@@ -38,7 +38,6 @@ ALLOWED_TOOLS = {
     "rag", "slack", "email", "google_docs", "notion",
 }
 ALLOWED_MODELS = {"auto", "fast", "smart"}
-ALLOWED_OUTPUT_TYPES = {"slack", "email", "webhook", "none"}
 
 # ── System prompt sent to the LLM ─────────────────────────────────────────────
 
@@ -75,6 +74,8 @@ Rules:
   - Use "auto" when unclear
 - If the user mentions Slack, include "slack" in tools AND set outputChannel.type to "slack"
 - If the user mentions email, include "email" in tools AND set outputChannel.type to "email"
+- If the user does not ask for output to Slack, email or a webhook, omit outputChannel
+- Never invent a channel name, email address or URL. If the user gives none, leave target empty
 - If the user mentions "every morning" or similar, set schedule to "0 8 * * 1-5" (weekdays 8am)
 - If the user mentions "every day", set schedule to "0 8 * * *"
 - If the user mentions "every hour", set schedule to "0 * * * *"
@@ -157,9 +158,45 @@ def _extract_json(raw: str) -> dict:
 
 # ── Spec validation ───────────────────────────────────────────────────────────
 
-def _validate_and_sanitize(spec: dict) -> tuple[str, dict]:
+# How a description has to mention a way of sending things out before an agent gets it
+OUTPUT_MENTIONS = {
+    "slack": r"\bslack\b",
+    "email": r"\be-?mail|\bmail\b|@\w",
+    "webhook": r"\bweb-?hook|https?://",
+}
+
+
+def _asked_for(output: str, description: str) -> bool:
+    return re.search(OUTPUT_MENTIONS[output], description, re.IGNORECASE) is not None
+
+
+def _output_channel(channel, description: str) -> dict:
     """
-    Validate LLM output against CRD constraints.
+    Where a scheduled agent sends its results. Models make up addresses, so only
+    keep a channel the user asked for and a target that the user wrote.
+    """
+    nothing = {"type": "none", "target": ""}
+    if not isinstance(channel, dict):
+        return nothing
+    kind = channel.get("type")
+    if kind not in OUTPUT_MENTIONS or not _asked_for(kind, description):
+        return nothing
+
+    target = str(channel.get("target") or "").strip()
+    # The whole address, not part of a longer one: "bob@example.com" must not match
+    # "jim.bob@example.com" or "bob@example.com.ng"
+    written = re.search(
+        rf"(?<![\w.+-]){re.escape(target.lstrip('#'))}(?![\w-]|[./?&=@]\w)",
+        description, re.IGNORECASE,
+    )
+    if not target.lstrip("#") or not written:
+        target = ""
+    return {"type": kind, "target": target}
+
+
+def _validate_and_sanitize(spec: dict, description: str) -> tuple[str, dict]:
+    """
+    Validate LLM output against CRD constraints and the user's description.
     Returns (slug, sanitized_spec).
     Raises ValueError if required fields are missing or invalid.
     """
@@ -183,11 +220,8 @@ def _validate_and_sanitize(spec: dict) -> tuple[str, dict]:
     # Validate tools — drop unknown ones silently
     raw_tools = spec.get("tools", [])
     tools = [t for t in raw_tools if t in ALLOWED_TOOLS]
-
-    # Validate outputChannel
-    output_channel = spec.get("outputChannel", {"type": "none", "target": ""})
-    if output_channel.get("type") not in ALLOWED_OUTPUT_TYPES:
-        output_channel["type"] = "none"
+    # Tools that send messages: only if the user asked for them
+    tools = [t for t in tools if t not in OUTPUT_MENTIONS or _asked_for(t, description)]
 
     # Build clean spec
     clean = {
@@ -195,7 +229,7 @@ def _validate_and_sanitize(spec: dict) -> tuple[str, dict]:
         "model": model,
         "systemPrompt": spec["systemPrompt"],
         "tools": tools,
-        "outputChannel": output_channel,
+        "outputChannel": _output_channel(spec.get("outputChannel"), description),
         "memory": spec.get("memory", {"enabled": True, "maxMessages": 20}),
     }
 
@@ -291,7 +325,7 @@ async def build_agent_from_description(description: str) -> dict:
     # Step 2: Extract and validate JSON
     try:
         spec_dict = _extract_json(raw_llm_output)
-        slug, clean_spec = _validate_and_sanitize(spec_dict)
+        slug, clean_spec = _validate_and_sanitize(spec_dict, description)
     except Exception:
         import re
         slug = re.sub(r'[^a-z0-9-]', '-', description[:30].lower()).strip('-')

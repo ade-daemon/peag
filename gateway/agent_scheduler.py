@@ -103,6 +103,8 @@ async def _run_scheduled_agent(agent_name: str, spec: dict) -> None:
             await _send_email(target, agent_display_name, response)
         elif channel_type == "webhook" and target:
             await _send_webhook(target, agent_display_name, response)
+        elif channel_type != "none":
+            logger.warning(f"Agent {agent_name} has no {channel_type} target — its output was not sent")
 
         _update_agent_status(agent_name, status, response)
 
