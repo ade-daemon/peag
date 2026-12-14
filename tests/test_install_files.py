@@ -33,6 +33,94 @@ def test_open_webui_is_one_version():
     assert len({c["image"] for c in POD["initContainers"] + POD["containers"]}) == 1
 
 
+# ── Which models an update installs ─────────────────────────────────────────
+
+KUBECTL = """#!/bin/bash
+[ -z "$KUBE_ERROR" ] || { echo "$KUBE_ERROR" >&2; exit 1; }
+case "$*" in
+  "get modelconfigs "*) [ -z "$FAST$SMART" ] || printf "fast=%s\\nsmart=%s\\n" "$FAST" "$SMART";;
+  "get modelconfig fast "*) [ -z "$FAST" ] || echo "$FAST cpu";;
+  "get modelconfig smart "*) [ -z "$SMART" ] || echo "$SMART cpu";;
+  "apply -f -") grep modelName;;
+  *) echo "kubectl $*" >&2;;  # install.sh hides the normal output of some
+esac"""
+
+
+@pytest.fixture
+def choose(tmp_path):
+    """Answer the installer's questions; returns everything it prints while choosing and applying."""
+    kubectl = tmp_path / "kubectl"
+    kubectl.write_text(KUBECTL)
+    kubectl.chmod(0o755)
+    functions, run_installer = (REPO / "install.sh").read_text().split("# ── Run installer")
+    # What the installer runs up to and including the questions
+    choosing = run_installer.split("check_requirements\n")[1].split("if [")[0]
+
+    def run(*answers, hardware="cpu", **env):
+        script = tmp_path / "choose.sh"
+        script.write_text(functions + f"""
+ANSWERS=({" ".join(f"'{a}'" for a in (*answers, "y"))})
+ask() {{ [ "${{PEAG_YES:-}}" = 1 ] || {{ printf -v "$1" '%s' "${{ANSWERS[0]}}"; ANSWERS=("${{ANSWERS[@]:1}}"); echo "$2"; }}; }}
+HAS_GPU=false
+{choosing}
+echo "CHOSEN $FAST_MODEL $SMART_MODEL"
+apply_modelconfig fast "$FAST_MODEL" "$FAST_SIZE" cpu
+apply_modelconfig smart "$SMART_MODEL" "$SMART_SIZE" {hardware}
+""")
+        result = subprocess.run(["bash", script], capture_output=True, text=True, env={
+            "PATH": f"{tmp_path}:/usr/bin:/bin", "PEAG_USE_EXISTING_CLUSTER": "1", **env,
+        })
+        return result.stdout + result.stderr
+    return run
+
+
+DEFAULTS = "CHOSEN qwen2.5:1.5b llama3.1:8b"
+IN_USE = {"FAST": "my-model:1b", "SMART": "mistral:7b"}
+
+
+def test_a_new_install_gets_the_defaults(choose):
+    for output in (choose("", ""), choose(PEAG_YES="1"),
+                   choose("", "", KUBE_ERROR="error: the server doesn't have a resource type \"modelconfigs\"")):
+        assert DEFAULTS in output
+
+
+@pytest.mark.parametrize("options", [{}, {"PEAG_YES": "1"}])
+def test_an_update_keeps_the_models_and_their_settings(choose, options):
+    output = choose("", "", **IN_USE, **options)
+    assert "CHOSEN my-model:1b mistral:7b" in output
+    assert "modelconfig/fast unchanged" in output and "modelconfig/smart unchanged" in output
+    assert "kubectl delete" not in output
+
+
+def test_an_update_says_what_is_in_use(choose):
+    output = choose("", "", **IN_USE)
+    assert "press Enter to keep my-model:1b" in output and "press Enter to keep mistral:7b" in output
+    assert re.search(r"Mistral 7B .*in use", output)
+    assert "★ default" not in output
+
+
+@pytest.mark.parametrize("answer, model", [
+    ("2", "gemma2:2b"), ("phi3:mini", "phi3:mini"), ("99", "my-model:1b"),
+])
+def test_an_update_can_change_a_model(choose, answer, model):
+    output = choose(answer, "", **IN_USE)
+    assert f"CHOSEN {model} mistral:7b" in output
+    if model != "my-model:1b":
+        assert f'modelName: "{model}"' in output
+        assert "kubectl delete deployment peag-fast" in output
+
+
+def test_a_new_gpu_is_used(choose):
+    assert 'modelName: "mistral:7b"' in choose("", "", hardware="gpu", **IN_USE)
+
+
+def test_models_arent_replaced_unasked_when_kubernetes_is_down(choose):
+    down = {**IN_USE, "KUBE_ERROR": "The connection to the server was refused"}
+    assert "may replace yours" in choose("", "", **down)
+    output = choose(PEAG_YES="1", **down)
+    assert "Kubernetes isn't answering" in output and "CHOSEN" not in output
+
+
 # ── Open WebUI's one-time settings update ────────────────────────────────────
 
 @pytest.fixture

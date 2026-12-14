@@ -158,34 +158,63 @@ check_requirements() {
   echo ""
 }
 
-# choose_model TIER DEFAULT_INDEX OPTIONS_ARRAY_NAME → sets CHOSEN_MODEL and CHOSEN_SIZE
+# Find the models an existing install uses → sets CURRENT_FAST and CURRENT_SMART
+find_current_models() {
+  CURRENT_FAST=""; CURRENT_SMART=""
+  if [ "${PEAG_USE_EXISTING_CLUSTER:-}" != "1" ]; then
+    [ -f /etc/rancher/k3s/k3s.yaml ] || return 0     # nothing installed yet
+    local -x KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+  fi
+
+  local models
+  if ! models=$(kubectl get modelconfigs -n $NS --request-timeout=20s --ignore-not-found \
+                  -o jsonpath='{range .items[*]}{.metadata.name}={.spec.modelName}{"\n"}{end}' 2>&1); then
+    # Without the ModelConfig type, PEAG isn't installed in this cluster
+    [[ "$models" != *"doesn't have a resource type"* ]] || return 0
+    [ "${PEAG_YES:-}" != "1" ] || [ -n "${PEAG_FAST_MODEL:-}" -a -n "${PEAG_SMART_MODEL:-}" ] \
+      || die "Kubernetes isn't answering, so the models in use are unknown. Start it (systemctl start k3s), or set PEAG_FAST_MODEL and PEAG_SMART_MODEL."
+    warn "Kubernetes isn't answering, so the models in use are unknown. Enter picks the defaults, which may replace yours."
+    return 0
+  fi
+  CURRENT_FAST=$(sed -n 's/^fast=//p' <<< "$models")
+  CURRENT_SMART=$(sed -n 's/^smart=//p' <<< "$models")
+}
+
+# choose_model TIER DEFAULT_INDEX OPTIONS_ARRAY_NAME CURRENT_MODEL → sets CHOSEN_MODEL and CHOSEN_SIZE
 choose_model() {
-  local tier="$1" default="$2"
+  local tier="$1" default="$2" current="$4"
   local -n options="$3"
-  local i=1 entry name label size desc reply
+  local i=1 entry name label size desc reply enter="for the default"
 
   for entry in "${options[@]}"; do
     IFS='|' read -r name label size desc <<< "$entry"
     local star=""
-    [ "$i" -eq "$default" ] && star="  ★ default"
+    if [ -n "$current" ]; then
+      [ "$name" = "$current" ] && star="  ★ in use"
+    elif [ "$i" -eq "$default" ]; then
+      star="  ★ default"
+    fi
     printf "  [%d] %-18s %6sGB   %s%s\n" "$i" "$label" "$size" "$desc" "$star"
     i=$((i + 1))
   done
   echo ""
-  ask reply "  Pick a number, type any Ollama model name, or press Enter for the default:"
+  [ -z "$current" ] || enter="to keep $current"
+  ask reply "  Pick a number, type any Ollama model name, or press Enter $enter:"
 
   if [ -z "$reply" ]; then
-    reply="$default"
+    reply="${current:-$default}"
   fi
   if [[ "$reply" =~ ^[0-9]+$ ]]; then
     if [ "$reply" -lt 1 ] || [ "$reply" -gt "${#options[@]}" ]; then
-      warn "No option $reply, using the default."
-      reply="$default"
+      warn "No option $reply, using ${current:-the default}."
+      reply="${current:-$default}"
     fi
+  fi
+  if [[ "$reply" =~ ^[0-9]+$ ]]; then
     IFS='|' read -r CHOSEN_MODEL label CHOSEN_SIZE desc <<< "${options[$((reply - 1))]}"
   else
     CHOSEN_MODEL="$reply"
-    CHOSEN_SIZE=""                # unknown: resources fall back to the tier's defaults
+    CHOSEN_SIZE="$(catalogue_size "$reply")"   # if unknown, resources fall back to the tier's defaults
   fi
   echo -e "  ${GREEN}✓${NC} $tier: $CHOSEN_MODEL"
   echo ""
@@ -268,7 +297,7 @@ select_models() {
   else
     echo -e "${CYAN}  FAST model — quick answers, runs well on a CPU${NC}"
     echo ""
-    choose_model fast "$FAST_DEFAULT" FAST_OPTIONS
+    choose_model fast "$FAST_DEFAULT" FAST_OPTIONS "$CURRENT_FAST"
     FAST_MODEL="$CHOSEN_MODEL"; FAST_SIZE="$CHOSEN_SIZE"
   fi
 
@@ -278,7 +307,7 @@ select_models() {
   else
     echo -e "${CYAN}  SMART model — better reasoning, a GPU makes it much faster${NC}"
     echo ""
-    choose_model smart "$SMART_DEFAULT" SMART_OPTIONS
+    choose_model smart "$SMART_DEFAULT" SMART_OPTIONS "$CURRENT_SMART"
     SMART_MODEL="$CHOSEN_MODEL"; SMART_SIZE="$CHOSEN_SIZE"
   fi
 
@@ -399,10 +428,16 @@ apply_modelconfig() {
     gpu_limit=$'\n      nvidia.com/gpu: "1"'
   fi
 
-  # A different model needs a fresh pod; the gateway recreates it on the next request
   local previous
-  previous=$(kubectl get modelconfig "$tier" -n $NS -o jsonpath='{.spec.modelName}' 2>/dev/null || true)
-  if [ -n "$previous" ] && [ "$previous" != "$model" ]; then
+  previous=$(kubectl get modelconfig "$tier" -n $NS -o jsonpath='{.spec.modelName} {.spec.hardware}' 2>/dev/null || true)
+  if [ "$previous" = "$model $hardware" ]; then
+    # Its memory, idle time and so on may have been adjusted since
+    echo "modelconfig/$tier unchanged (exists)"
+    return 0
+  fi
+
+  # A different model needs a fresh pod; the gateway recreates it on the next request
+  if [ -n "$previous" ] && [ "${previous% *}" != "$model" ]; then
     kubectl delete deployment "peag-$tier" -n $NS --ignore-not-found >/dev/null
   fi
 
@@ -797,6 +832,7 @@ print_success() {
 # ── Run installer ─────────────────────────────────────────────────────────────
 print_banner
 check_requirements
+find_current_models
 select_models
 if [ "${PEAG_USE_EXISTING_CLUSTER:-}" != "1" ]; then
   install_dependencies
