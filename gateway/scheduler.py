@@ -479,6 +479,17 @@ async def wait_until_warm(model_name: str, timeout: int = 900) -> bool:
     return False
 
 
+async def restart_if_stopped(model_name: str) -> None:
+    """
+    Make sure a model that couldn't be reached is really running, whatever its
+    recorded state says: `peag set-model` removes the pod without telling the
+    gateway, and the idle watcher only notices on its next round.
+    Raises ModelUnavailable on failure.
+    """
+    set_state(model_name, ModelState.COLD)
+    await ensure_warm(model_name)
+
+
 async def ensure_warm(model_name: str) -> None:
     """Start the model if needed and wait for it. Raises ModelUnavailable on failure."""
     state = get_state(model_name)

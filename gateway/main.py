@@ -2,6 +2,7 @@ import asyncio
 import logging
 import json
 import time
+from contextlib import AsyncExitStack
 import httpx
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.exception_handlers import http_exception_handler
@@ -260,7 +261,10 @@ async def ollama_passthrough(path: str, request: Request):
             update_last_request(config_name)
             body = json.dumps(body_json).encode()
             target_url = f"{model_url(config_name)}/api/{path}"
-            return _relay_ollama(config_name, request.method, target_url, body)
+            return await _relay(
+                request, config_name, request.method, target_url,
+                content=body, headers={"Content-Type": "application/json"},
+            )
         
         # Find the ModelConfig that owns this model
         from scheduler import find_config_by_model_name
@@ -275,21 +279,70 @@ async def ollama_passthrough(path: str, request: Request):
         # No model specified — route to the static Ollama deployment
         target_url = f"http://ollama.ai.svc.cluster.local:{OLLAMA_PORT}/api/{path}"
 
-    return _relay_ollama(config_name, request.method, target_url, body)
+    return await _relay(
+        request, config_name, request.method, target_url,
+        content=body, headers={"Content-Type": "application/json"},
+    )
 
 
 # ── Internal proxy helpers ────────────────────────────────────────────────────
-def _relay_ollama(config_name: str | None, method: str, url: str, body: bytes):
-    """Forward an Ollama API call and stream the answer back as it arrives."""
-    async def stream_response():
-        async with model_client(config_name) as http:
-            async with http.stream(
-                method, url, content=body, headers={"Content-Type": "application/json"}
-            ) as resp:
-                async for chunk in resp.aiter_bytes():
-                    yield chunk
+class _RelayResponse(StreamingResponse):
+    """Streams a model's reply, and always closes the connection to the model after it."""
 
-    return StreamingResponse(stream_response(), media_type="application/x-ndjson")
+    def __init__(self, reply: httpx.Response, connection: AsyncExitStack):
+        super().__init__(
+            reply.aiter_bytes(),
+            status_code=reply.status_code,
+            media_type=reply.headers.get("content-type"),
+        )
+        self._connection = connection
+
+    async def __call__(self, scope, receive, send):
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            await self._connection.aclose()
+
+
+async def _relay(request: Request, model_name: str | None, method: str, url: str, **content):
+    """
+    Forward a request and stream the reply back as it arrives, with the status and
+    content type the model gave it. model_name is None for the plain Ollama server.
+    """
+    name = f"model '{model_name}'" if model_name else "Ollama"
+    connection = AsyncExitStack()
+
+    async def open_reply() -> httpx.Response:
+        http = await connection.enter_async_context(model_client(model_name))
+        return await connection.enter_async_context(http.stream(method, url, **content))
+
+    # A reply that isn't streamed only starts once the model has written all of it,
+    # so watch for clients that give up before that
+    opening = asyncio.create_task(open_reply())
+    disconnect = asyncio.create_task(_wait_for_disconnect(request))
+    reply = None
+    try:
+        await asyncio.wait({opening, disconnect}, return_when=asyncio.FIRST_COMPLETED)
+        if not opening.done():
+            # Nobody is waiting any more; closing the connection stops the model
+            logger.info(f"Client disconnected — cancelling the request to {name}")
+            return Response(status_code=499)
+        reply = opening.result()
+    except httpx.ReadTimeout:
+        raise HTTPException(
+            status_code=504,
+            detail=f"{name[0].upper()}{name[1:]} didn't finish its reply within {REPLY_TIMEOUT_SECONDS}s.",
+        )
+    except httpx.HTTPError as e:
+        logger.error(f"Request to {name} failed: {e!r}")
+        raise ModelUnavailable(f"Lost the connection to {name}. Try again.")
+    finally:
+        disconnect.cancel()
+        if reply is None:
+            opening.cancel()
+            await asyncio.wait({opening})
+            await connection.aclose()
+    return _RelayResponse(reply, connection)
 
 
 def _with_backend_model(model_name: str, body: dict) -> dict:
@@ -311,49 +364,11 @@ async def _wait_for_disconnect(request: Request) -> None:
 
 
 async def _proxy_request(model_name: str, body: dict, request: Request):
-    """Forward the request to the model's pod and stream the response back."""
-    target = f"{model_url(model_name)}/v1/chat/completions"
-    streaming = body.get("stream", False)
-
-    body = _with_backend_model(model_name, body)
-
-    if streaming:
-        # The client must live inside the generator: StreamingResponse consumes
-        # it after this function returns, so a context-managed client opened
-        # here would already be closed.
-        async def stream_response():
-            async with model_client(model_name) as http:
-                async with http.stream("POST", target, json=body) as resp:
-                    async for chunk in resp.aiter_bytes():
-                        yield chunk
-
-        return StreamingResponse(
-            stream_response(),
-            media_type="text/event-stream",
-        )
-
-    async with model_client(model_name) as http:
-        reply = asyncio.create_task(http.post(target, json=body))
-        disconnect = asyncio.create_task(_wait_for_disconnect(request))
-        try:
-            await asyncio.wait({reply, disconnect}, return_when=asyncio.FIRST_COMPLETED)
-            if not reply.done():
-                # Nobody is waiting any more; closing the connection stops the model
-                logger.info(f"Client disconnected — cancelling the request to {model_name}")
-                return Response(status_code=499)
-            resp = reply.result()
-        except httpx.ReadTimeout:
-            raise HTTPException(
-                status_code=504,
-                detail=f"Model '{model_name}' didn't finish its reply within {REPLY_TIMEOUT_SECONDS}s.",
-            )
-        except httpx.HTTPError as e:
-            logger.error(f"Request to {model_name} failed: {e!r}")
-            raise ModelUnavailable(f"Lost the connection to model '{model_name}'. Try again.")
-        finally:
-            reply.cancel()
-            disconnect.cancel()
-        return JSONResponse(content=resp.json(), status_code=resp.status_code)
+    """Forward a chat completion request to the model's pod."""
+    return await _relay(
+        request, model_name, "POST", f"{model_url(model_name)}/v1/chat/completions",
+        json=_with_backend_model(model_name, body),
+    )
 
 
 # How long a streaming request waits for a starting model before its response begins.
