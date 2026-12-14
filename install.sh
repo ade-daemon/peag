@@ -132,7 +132,10 @@ check_requirements() {
   local data_dir="${PEAG_K3S_DATA_DIR:-/var/lib}"
   mkdir -p "$data_dir" 2>/dev/null || true
   FREE_DISK=$(df -BG "$data_dir" | awk 'NR==2{print $4}' | tr -d 'G')
-  if [ "$FREE_DISK" -lt 20 ]; then
+  if compgen -G "${PEAG_K3S_DATA_DIR:-/var/lib/rancher/k3s}/storage/pvc-*_${NS}_*" >/dev/null; then
+    # PEAG is already installed, so most of that space is in use by PEAG itself
+    [ "$FREE_DISK" -ge 5 ] || warn "Less than 5GB free on $data_dir. There may be no room for updates or new models."
+  elif [ "$FREE_DISK" -lt 20 ]; then
     die "Less than 20GB free on $data_dir. PEAG needs at least 20GB for images and models."
   fi
   ok "Disk: ${FREE_DISK}GB free on $data_dir"
@@ -308,10 +311,45 @@ select_models() {
 
 install_dependencies() {
   info "Installing dependencies..."
-  apt-get update -qq
-  apt-get install -y -qq curl ca-certificates >/dev/null
+  if ! command -v curl >/dev/null || [ ! -s /etc/ssl/certs/ca-certificates.crt ]; then
+    # Ubuntu's automatic updates lock the package system for a while after booting
+    apt-get update -qq
+    apt-get install -y -qq -o DPkg::Lock::Timeout=600 curl ca-certificates >/dev/null
+  fi
   ok "Dependencies ready."
   echo ""
+}
+
+# Settings that let k3s download images over slow or unreliable connections.
+# Returns success if one is new and a k3s that is already running needs a restart.
+configure_image_downloads() {
+  local data="${PEAG_K3S_DATA_DIR:-/var/lib/rancher/k3s}" changed=false
+
+  [ -d "$data/agent" ] || { mkdir -p "$data"; mkdir -m 700 "$data/agent"; }  # as k3s creates it
+
+  # Download large layers in 16 MiB pieces. Registries such as ghcr.io end a download when
+  # its link expires (5-10 minutes), so on a slow connection a layer of 1 GB (Open WebUI
+  # has one) would otherwise start over forever.
+  if write_setting "$data/agent/etc/containerd/config-v3.toml.d/peag.toml" "version = 3
+
+[plugins.'io.containerd.cri.v1.images']
+  concurrent_layer_fetch_buffer = 16777216"; then changed=true; fi
+
+  # Look up names with Go's resolver. Some routers never answer IPv6 (AAAA) lookups, and
+  # the C library built into k3s then fails the whole lookup, even with an IPv4 answer.
+  if write_setting /etc/systemd/system/k3s.service.d/peag.conf "[Service]
+Environment=GODEBUG=netdns=go"; then changed=true; fi
+
+  [ "$changed" = true ] && systemctl is-active --quiet k3s 2>/dev/null
+}
+
+# write_setting FILE CONTENT → success if that changed the file
+write_setting() {
+  local content="# Written by the PEAG installer
+$2"
+  [ "$(cat "$1" 2>/dev/null)" != "$content" ] || return 1
+  mkdir -p "$(dirname "$1")"
+  echo "$content" > "$1"
 }
 
 install_k3s() {
@@ -326,7 +364,14 @@ install_k3s() {
     k3s_args+=(--data-dir "$PEAG_K3S_DATA_DIR")
   fi
 
+  local restart=false
+  if configure_image_downloads; then restart=true; fi
+
   curl -sfL https://get.k3s.io | sh -s - "${k3s_args[@]}"
+  if [ "$restart" = true ]; then
+    systemctl daemon-reload
+    systemctl restart k3s  # running containers are left alone
+  fi
 
   export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
   echo "Waiting for the cluster..."
@@ -480,10 +525,6 @@ install_peag() {
   rm -f "$html"
   apply k8s/agent-studio/agent-studio.yaml
 
-  # The big images last: the node downloads images one at a time, so these
-  # would otherwise hold up the gateway and Agent Studio.
-  apply k8s/open-webui/open-webui-deployment.yaml
-  apply k8s/open-webui/open-webui-service.yaml
   # Plain Ollama, for API calls that don't name one of the model tiers
   apply k8s/ollama/ollama-deployment.yaml
   apply k8s/ollama/ollama-service.yaml
@@ -493,8 +534,18 @@ install_peag() {
   wait_for redis        900
   wait_for peag-gateway 900
   wait_for agent-studio 900
-  wait_for open-webui   2400
   wait_for ollama       1800
+
+  # Open WebUI last: the node downloads images one at a time, and its image is big.
+  # The models need Ollama's image, so they can download while this one does.
+  apply k8s/open-webui/open-webui-deployment.yaml
+  apply k8s/open-webui/open-webui-service.yaml
+  echo ""
+}
+
+finish_startup() {
+  echo "Waiting for Open WebUI..."
+  wait_for open-webui 2400
 
   if [ -n "$NOT_READY" ]; then
     warn "Still starting:$NOT_READY. They will come up on their own; check with: peag status"
@@ -625,7 +676,12 @@ EOF
     sleep 15
     minutes=$(( (SECONDS - start) / 60 ))
     if [ "$minutes" -gt "$last_report" ]; then
-      echo "  ...still downloading $model (${minutes}m)"
+      if kubectl get pods -n $NS -l "job-name=$job" \
+          -o jsonpath='{.items[*].status.containerStatuses[*].state.waiting.reason}' 2>/dev/null | grep -q ImagePull; then
+        echo "  ...can't download Ollama itself yet, still retrying. Check the internet connection (${minutes}m)"
+      else
+        echo "  ...still downloading $model (${minutes}m)"
+      fi
       last_report=$minutes
     fi
   done
@@ -749,4 +805,5 @@ fi
 install_peag
 install_cli
 download_models
+finish_startup
 print_success
