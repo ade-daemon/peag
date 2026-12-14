@@ -76,6 +76,29 @@ def test_chats_are_named_by_a_model_that_is_running(gateway, cluster, models, ru
     assert models.requests[-1][0] == tier
 
 
+@pytest.mark.parametrize("asked, allowed", [(None, 1000), (-1, 1000), (5000, 1000), (50, 50)])
+@pytest.mark.parametrize("model", ["peag-auto", "fast", "qwen2.5:1.5b"])
+def test_naming_a_chat_cant_take_forever(gateway, cluster, models, model, asked, allowed):
+    cluster.running("fast")
+    gateway.post("/api/chat", json={
+        "model": model, "messages": hello(NAME_THIS_CHAT),
+        "options": {"temperature": 0.1, **({"num_predict": asked} if asked else {})},
+    })
+    assert models.requests[-1][2]["options"] == {"temperature": 0.1, "num_predict": allowed}
+    gateway.post("/v1/chat/completions", json={
+        "model": model, "messages": hello(NAME_THIS_CHAT), **({"max_tokens": asked} if asked else {}),
+    })
+    assert models.requests[-1][2]["max_tokens"] == allowed
+
+
+def test_ordinary_replies_arent_limited(gateway, cluster, models):
+    cluster.running("fast")
+    gateway.post("/api/chat", json={"model": "fast", "messages": hello("Write a long story")})
+    assert not models.requests[-1][2].get("options")
+    gateway.post("/v1/chat/completions", json={"model": "fast", "messages": hello("Write a long story")})
+    assert "max_tokens" not in models.requests[-1][2]
+
+
 def test_openai_library_lists_models(openai):
     names = [m.id for m in openai.models.list()]
     assert names == ["peag-auto", "fast", "smart", "qwen2.5:1.5b", "llama3"]

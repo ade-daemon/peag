@@ -116,6 +116,22 @@ def _choose_model(name: str, messages: list) -> tuple[str, str] | None:
     return find_model(name)
 
 
+# The longest reply, in tokens, to a request Open WebUI makes by itself. Small models
+# can ramble on for minutes instead of naming a chat, while other chats wait for them.
+# Leaves room for models that think before they answer.
+HOUSEKEEPING_REPLY_TOKENS = 1000
+
+
+def _limit_housekeeping(messages: list, options: dict, key: str) -> dict:
+    """The options with options[key], the maximum reply length, lowered if needed."""
+    if not is_chat_housekeeping(extract_prompt(messages) or ""):
+        return options
+    asked = options.get(key)
+    if isinstance(asked, int) and 0 < asked <= HOUSEKEEPING_REPLY_TOKENS:
+        return options
+    return {**options, key: HOUSEKEEPING_REPLY_TOKENS}
+
+
 def _openai_model_ids() -> list[str]:
     """Every name /v1/chat/completions accepts: peag-auto, the tiers, and what they run."""
     configs = list_model_configs()
@@ -164,7 +180,9 @@ async def _chat(requested: str, body: dict, request: Request):
         )
     model_name, actual_model = found
     logger.info(f"Request for model: {requested} → {model_name} ({actual_model})")
-    body = {**body, "model": actual_model}
+    body = _limit_housekeeping(
+        body.get("messages") or [], {**body, "model": actual_model}, "max_tokens"
+    )
 
     state = get_state(model_name)
     start_type = "auto" if requested.removesuffix(":latest") == AUTO_MODEL else state.value
@@ -294,6 +312,11 @@ async def ollama_passthrough(path: str, request: Request):
             config_name, actual_model = found
             await ensure_warm(config_name)
             update_last_request(config_name)
+            options = _limit_housekeeping(
+                parsed.get("messages") or [], parsed.get("options") or {}, "num_predict"
+            )
+            if options:
+                parsed["options"] = options
             body = json.dumps({**parsed, "model": actual_model}).encode()
             target = model_url(config_name)
 
