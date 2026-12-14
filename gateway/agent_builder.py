@@ -18,11 +18,11 @@ the normal way.
 import json
 import logging
 import re
-import httpx
 from datetime import datetime, timezone
 from kubernetes import client, config as kube_config
 from kubernetes.client.rest import ApiException
 
+from model_client import model_client
 from state import get_state, ModelState
 from scheduler import spin_up, wait_until_warm, _get_model_config
 
@@ -111,10 +111,6 @@ async def _call_llm(description: str) -> str:
     actual_model = mc_spec.get("modelName", config_name) if mc_spec else config_name
     model_url = f"http://peag-{config_name}.ai.svc.cluster.local:{OLLAMA_PORT}"
 
-    # Keep model alive during the LLM call
-    from state import update_last_request
-    update_last_request(config_name)
-
     payload = {
         "model": actual_model,
         "messages": [
@@ -125,7 +121,7 @@ async def _call_llm(description: str) -> str:
         "temperature": 0.1,  # low temperature for deterministic structured output
     }
 
-    async with httpx.AsyncClient(timeout=60.0) as http:
+    async with model_client(config_name) as http:
         resp = await http.post(f"{model_url}/v1/chat/completions", json=payload)
         resp.raise_for_status()
         data = resp.json()

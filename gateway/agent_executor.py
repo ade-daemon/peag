@@ -4,7 +4,7 @@ import logging
 from datetime import datetime, timezone
 from kubernetes import client, config as kube_config
 from kubernetes.client.rest import ApiException
-from state import update_last_request
+from model_client import model_client
 from scheduler import ModelUnavailable, ensure_warm
 from task_intelligence import route
 
@@ -605,11 +605,10 @@ async def run_agent(
     max_iterations = 5
     iteration = 0
 
-    async with httpx.AsyncClient(timeout=120.0) as http:
+    async with model_client(config_name) as http:
         while iteration < max_iterations:
             iteration += 1
             logger.info(f"Agent loop iteration {iteration}")
-            update_last_request(config_name)
 
             payload = {
                 "model": actual_model,

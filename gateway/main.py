@@ -5,13 +5,14 @@ import time
 import httpx
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.exception_handlers import http_exception_handler
-from fastapi.responses import StreamingResponse, JSONResponse
+from fastapi.responses import Response, StreamingResponse, JSONResponse
 from fastapi.middleware.cors import CORSMiddleware
 from pydantic import BaseModel
 from state import (
     ModelState, get_state, set_state,
     update_last_request, increment_pending, decrement_pending
 )
+from model_client import REPLY_TIMEOUT_SECONDS, model_client
 from scheduler import (
     UNSCHEDULABLE_GRACE_SECONDS, ModelUnavailable, check_startup, ensure_warm, spin_up,
     wait_until_warm, _get_model_config
@@ -232,6 +233,7 @@ async def ollama_passthrough(path: str, request: Request):
 
     # Try to extract model name from body
     model_name = None
+    config_name = None
     try:
         import json
         parsed = json.loads(body)
@@ -258,15 +260,7 @@ async def ollama_passthrough(path: str, request: Request):
             update_last_request(config_name)
             body = json.dumps(body_json).encode()
             target_url = f"{model_url(config_name)}/api/{path}"
-            http = httpx.AsyncClient(timeout=120.0)
-            async def stream_auto():
-                try:
-                    async with http.stream(method=request.method, url=target_url, content=body, headers={"Content-Type": "application/json"}) as resp:
-                        async for chunk in resp.aiter_bytes():
-                            yield chunk
-                finally:
-                    await http.aclose()
-            return StreamingResponse(stream_auto(), media_type="application/x-ndjson")
+            return _relay_ollama(config_name, request.method, target_url, body)
         
         # Find the ModelConfig that owns this model
         from scheduler import find_config_by_model_name
@@ -281,28 +275,23 @@ async def ollama_passthrough(path: str, request: Request):
         # No model specified — route to the static Ollama deployment
         target_url = f"http://ollama.ai.svc.cluster.local:{OLLAMA_PORT}/api/{path}"
 
-    http = httpx.AsyncClient(timeout=120.0)
-    
-    async def stream_ollama():
-        try:
-            async with http.stream(
-                method=request.method,
-                url=target_url,
-                content=body,
-                headers={"Content-Type": "application/json"},
-            ) as resp:
-                async for chunk in resp.aiter_bytes():
-                    yield chunk
-        finally:
-            await http.aclose()
-
-    return StreamingResponse(
-        stream_ollama(),
-        media_type="application/x-ndjson",
-    )
+    return _relay_ollama(config_name, request.method, target_url, body)
 
 
 # ── Internal proxy helpers ────────────────────────────────────────────────────
+def _relay_ollama(config_name: str | None, method: str, url: str, body: bytes):
+    """Forward an Ollama API call and stream the answer back as it arrives."""
+    async def stream_response():
+        async with model_client(config_name) as http:
+            async with http.stream(
+                method, url, content=body, headers={"Content-Type": "application/json"}
+            ) as resp:
+                async for chunk in resp.aiter_bytes():
+                    yield chunk
+
+    return StreamingResponse(stream_response(), media_type="application/x-ndjson")
+
+
 def _with_backend_model(model_name: str, body: dict) -> dict:
     """
     Clients address models by ModelConfig name ("fast"); the backend only
@@ -313,6 +302,12 @@ def _with_backend_model(model_name: str, body: dict) -> dict:
         if mc_spec and mc_spec.get("modelName"):
             return {**body, "model": mc_spec["modelName"]}
     return body
+
+
+async def _wait_for_disconnect(request: Request) -> None:
+    # Not request.is_disconnected(): behind an HTTP middleware it never sees it
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
 
 
 async def _proxy_request(model_name: str, body: dict, request: Request):
@@ -327,7 +322,7 @@ async def _proxy_request(model_name: str, body: dict, request: Request):
         # it after this function returns, so a context-managed client opened
         # here would already be closed.
         async def stream_response():
-            async with httpx.AsyncClient(timeout=120.0) as http:
+            async with model_client(model_name) as http:
                 async with http.stream("POST", target, json=body) as resp:
                     async for chunk in resp.aiter_bytes():
                         yield chunk
@@ -337,8 +332,27 @@ async def _proxy_request(model_name: str, body: dict, request: Request):
             media_type="text/event-stream",
         )
 
-    async with httpx.AsyncClient(timeout=120.0) as http:
-        resp = await http.post(target, json=body)
+    async with model_client(model_name) as http:
+        reply = asyncio.create_task(http.post(target, json=body))
+        disconnect = asyncio.create_task(_wait_for_disconnect(request))
+        try:
+            await asyncio.wait({reply, disconnect}, return_when=asyncio.FIRST_COMPLETED)
+            if not reply.done():
+                # Nobody is waiting any more; closing the connection stops the model
+                logger.info(f"Client disconnected — cancelling the request to {model_name}")
+                return Response(status_code=499)
+            resp = reply.result()
+        except httpx.ReadTimeout:
+            raise HTTPException(
+                status_code=504,
+                detail=f"Model '{model_name}' didn't finish its reply within {REPLY_TIMEOUT_SECONDS}s.",
+            )
+        except httpx.HTTPError as e:
+            logger.error(f"Request to {model_name} failed: {e!r}")
+            raise ModelUnavailable(f"Lost the connection to model '{model_name}'. Try again.")
+        finally:
+            reply.cancel()
+            disconnect.cancel()
         return JSONResponse(content=resp.json(), status_code=resp.status_code)
 
 
@@ -375,7 +389,7 @@ async def _stream_when_ready(model_name: str, body: dict, request: Request, time
                 yield f": {model_name} is starting\n\n"
                 await asyncio.sleep(3)
 
-            async with httpx.AsyncClient(timeout=120.0) as http:
+            async with model_client(model_name) as http:
                 async with http.stream("POST", target, json=payload) as resp:
                     if resp.status_code != 200:
                         reason = (await resp.aread()).decode(errors="replace")[:500]
