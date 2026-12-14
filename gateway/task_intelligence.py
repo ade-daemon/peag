@@ -174,6 +174,16 @@ def route(prompt: str, is_agent: bool = False) -> tuple[str, str, int]:
     return "general", DEFAULT_MODEL, complexity
 
 
+def is_chat_housekeeping(prompt: str) -> bool:
+    """
+    Whether a prompt is one that Open WebUI sends by itself around a chat: naming
+    it, tagging it, suggesting follow-ups or search queries. Nothing else in the
+    request marks these, but its built-in prompts all have this layout. Their long
+    instructions make route() think they need the smart model.
+    """
+    return prompt.startswith("### Task:") and "<chat_history>" in prompt
+
+
 def extract_prompt(messages: list[dict]) -> str:
     """Extract the last user message from OpenAI-format messages array."""
     for msg in reversed(messages):

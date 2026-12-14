@@ -18,7 +18,7 @@ from scheduler import (
     UNSCHEDULABLE_GRACE_SECONDS, ModelUnavailable, backend_model, check_startup, ensure_warm,
     find_model, list_model_configs, spin_up, wait_until_warm, _get_model_config
 )
-from task_intelligence import extract_prompt, route
+from task_intelligence import extract_prompt, is_chat_housekeeping, route
 
 logging.basicConfig(
     level=logging.INFO,
@@ -104,8 +104,15 @@ AUTO_MODEL = "peag-auto"  # lets PEAG pick the model that suits the prompt
 def _choose_model(name: str, messages: list) -> tuple[str, str] | None:
     """The ModelConfig for a requested model and the Ollama model it runs, or None."""
     if name.removesuffix(":latest") == AUTO_MODEL:
-        task_type, name, complexity = route(extract_prompt(messages) or "", is_agent=False)
-        logger.info(f"{AUTO_MODEL}: task={task_type} complexity={complexity} → {name}")
+        prompt = extract_prompt(messages) or ""
+        if is_chat_housekeeping(prompt):
+            # Any model can do these, so don't start a second one just for them
+            running = [tier for tier in ("fast", "smart") if get_state(tier) == ModelState.WARM]
+            name = running[0] if running else "fast"
+            logger.info(f"{AUTO_MODEL}: chat housekeeping → {name}")
+        else:
+            task_type, name, complexity = route(prompt, is_agent=False)
+            logger.info(f"{AUTO_MODEL}: task={task_type} complexity={complexity} → {name}")
     return find_model(name)
 
 
