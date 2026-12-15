@@ -532,6 +532,27 @@ async def ensure_warm_or_running(tier: str) -> str:
         return other
 
 
+async def was_stopped(model_name: str) -> bool:
+    """
+    Whether the model's deployment is gone or being deleted: the model was stopped
+    (by the idle watcher or `peag set-model`), not broken. False if it can't be told.
+    """
+    def _read():
+        _load_kube_config()
+        return client.AppsV1Api().read_namespaced_deployment(
+            name=f"peag-{model_name}", namespace=NAMESPACE
+        )
+
+    try:
+        deployment = await asyncio.to_thread(_read)
+    except ApiException as e:
+        return e.status == 404
+    except Exception as e:
+        logger.warning(f"Could not check whether {model_name} was stopped: {e}")
+        return False
+    return bool(deployment.metadata.deletion_timestamp)
+
+
 async def restart_if_stopped(model_name: str) -> None:
     """
     Make sure a model that couldn't be reached is really running, whatever its

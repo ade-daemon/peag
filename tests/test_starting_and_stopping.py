@@ -11,7 +11,7 @@ import main
 import scheduler
 import state
 import watcher
-from conftest import AUTH, pending
+from conftest import AUTH, chat_reply, pending
 from state import ModelState
 
 NO_MEMORY = "0/1 nodes are available: 1 Insufficient memory. preemption: none."
@@ -284,7 +284,7 @@ def test_the_models_own_errors_are_passed_on(ask, cluster, models):
 
 
 @pytest.mark.parametrize("error, status", [
-    (httpx.ReadTimeout("silent"), 504), (httpx.RemoteProtocolError("gone"), 503),
+    (httpx.ReadTimeout("silent"), 504), (httpx.RemoteProtocolError("gone"), 503), (httpx.ReadError("reset"), 503),
 ])
 def test_a_model_that_fails_while_replying(ask, cluster, models, redis, error, status):
     async def fail(server, body):
@@ -293,6 +293,32 @@ def test_a_model_that_fails_while_replying(ask, cluster, models, redis, error, s
     models.respond = fail
     assert ask("fast").status_code == status
     assert len(models.requests) == 1  # it may have done the work, so it isn't asked twice
+    assert pending(redis, "fast") == 0
+
+
+@pytest.mark.parametrize("error", [
+    httpx.RemoteProtocolError("Server disconnected without sending a response."),
+    httpx.ReadError("Connection reset by peer"),
+])
+@pytest.mark.parametrize("stopped_by", ["idle watcher", "peag set-model"])
+def test_a_request_the_model_was_stopped_under_is_asked_again(ask, cluster, models, redis, error, stopped_by):
+    first = True
+
+    async def stopped(server, body):
+        nonlocal first
+        if not first:
+            return chat_reply(body)
+        first = False
+        if stopped_by == "idle watcher":
+            cluster.stopping("fast")    # its pod is still shutting down
+        else:
+            cluster.remove("fast")
+        raise error
+    cluster.running("fast")
+    models.respond = stopped
+    reply = ask("fast")
+    assert reply.status_code == 200 and reply.json()["choices"][0]["message"]["content"] == "Hi!"
+    assert cluster.created == ["peag-fast"] and len(models.requests) == 2
     assert pending(redis, "fast") == 0
 
 

@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 
 import httpx
 
-from scheduler import restart_if_stopped
+from scheduler import restart_if_stopped, was_stopped
 from state import update_last_request
 
 logger = logging.getLogger(__name__)
@@ -25,7 +25,10 @@ async def _keep_in_use(model_name: str) -> None:
 
 
 class _ModelTransport(httpx.AsyncHTTPTransport):
-    """Starts the model again and retries once if it can't be connected to."""
+    """
+    Starts the model again and retries once if it can't be connected to, or if it
+    was stopped before it replied.
+    """
 
     def __init__(self, model_name: str):
         super().__init__()
@@ -37,8 +40,15 @@ class _ModelTransport(httpx.AsyncHTTPTransport):
         except (httpx.ConnectError, httpx.ConnectTimeout) as e:
             # Nothing was sent yet, so it is safe to send the request again
             logger.warning(f"Can't connect to {self.model_name} ({e!r}) — checking that it is running")
-            await restart_if_stopped(self.model_name)
-            return await super().handle_async_request(request)
+        except (httpx.RemoteProtocolError, httpx.ReadError) as e:
+            # The model hung up before it replied. If its pod was being removed (a request
+            # that arrived as the idle watcher stopped it, or `peag set-model`), its work
+            # was lost with it: ask again. A model that broke would only break again.
+            if not await was_stopped(self.model_name):
+                raise
+            logger.warning(f"{self.model_name} was stopped before it replied ({e!r}) — starting it again")
+        await restart_if_stopped(self.model_name)
+        return await super().handle_async_request(request)
 
 
 @asynccontextmanager
