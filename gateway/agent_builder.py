@@ -52,7 +52,6 @@ The JSON must follow this exact structure:
   "slug": "lowercase-hyphenated-identifier (used as the Kubernetes resource name, max 40 chars, no spaces)",
   "model": "auto | fast | smart",
   "systemPrompt": "detailed system prompt for the agent",
-  "tools": [],
   "schedule": "cron expression if the user wants scheduled runs, otherwise omit",
   "scheduledPrompt": "the prompt to run on schedule, if schedule is set",
   "outputChannel": {
@@ -66,20 +65,12 @@ The JSON must follow this exact structure:
 }
 
 Rules:
-- tools lists only the tools the task can't be done without. Most agents need none: leave it empty
-  unless the user's description calls for one. The tools:
-  - web_search: current information from the internet (news, prices, recent events)
-  - code_runner: running Python code
-  - file_reader: reading a file the user names
-  - rag: answering from documents or web pages the user names
-  - slack, email: sending messages, only if the user asks for Slack or email
-  - google_docs, notion: only if the user names Google Docs or Notion
 - model must be one of: auto, fast, smart
   - Use "fast" for simple retrieval or summary tasks
   - Use "smart" for reasoning, code, or multi-step tasks
   - Use "auto" when unclear
-- If the user mentions Slack, include "slack" in tools AND set outputChannel.type to "slack"
-- If the user mentions email, include "email" in tools AND set outputChannel.type to "email"
+- If the user mentions Slack, set outputChannel.type to "slack"
+- If the user mentions email, set outputChannel.type to "email"
 - If the user does not ask for output to Slack, email or a webhook, omit outputChannel
 - Never invent a channel name, email address or URL. If the user gives none, leave target empty
 - If the user mentions "every morning" or similar, set schedule to "0 8 * * 1-5" (weekdays 8am)
@@ -165,23 +156,22 @@ OUTPUT_MENTIONS = {
 }
 
 
-# Tools that need something only the user can name: a file, a document, an account
-TOOL_MENTIONS = {
+# Words for the user's own documents, which agents read with file_reader and rag
+DOCUMENTS = (r"\b(files?|documents?|docs|pdfs?|csvs?|spreadsheets?|manuals?|handbooks?|policy|policies"
+             r"|notes|records|reports?|contracts?)\b|\.(txt|md|pdf|csv|json|ya?ml)\b")
+
+# The tools these words call for. The model doesn't choose: given the list of tools as the
+# example, models copied it; given an empty list, llama3.2:3b left out even the tools a
+# news agent and a documents agent need, and gave a recipe agent web search.
+WORDS_FOR_TOOLS = {
+    "web_search": r"\b(search|research|web|news|headlines|internet|online|latest|current|weather|stocks?)\b",
+    "file_reader": DOCUMENTS,
+    "rag": DOCUMENTS + r"|\b(pages?|articles?|sources?|knowledge base|websites?)\b|https?://",
+    "code_runner": r"\b(code|python|script|program)\b",
     "slack": OUTPUT_MENTIONS["slack"],
     "email": OUTPUT_MENTIONS["email"],
     "google_docs": r"\bgoogle\s*(docs?|documents?)\b|\bgdocs?\b",
     "notion": r"\bnotion\b",
-    "file_reader": r"\b(files?|pdfs?|csvs?|spreadsheets?)\b|\.(txt|md|pdf|csv|json|ya?ml)\b",
-    "rag": r"\b(documents?|docs|pdfs?|manuals?|pages?|articles?|sources?|knowledge base)\b|https?://",
-}
-
-# When the model's answer can't be used, the tools come from these words
-FALLBACK_MENTIONS = {
-    "web_search": r"\b(search|web|news|internet|online|latest|current)\b",
-    "file_reader": TOOL_MENTIONS["file_reader"],
-    "code_runner": r"\b(code|python|script|program)\b",
-    "slack": TOOL_MENTIONS["slack"],
-    "email": TOOL_MENTIONS["email"],
 }
 
 
@@ -191,6 +181,10 @@ def _mentions(pattern: str, description: str) -> bool:
 
 def _asked_for(output: str, description: str) -> bool:
     return _mentions(OUTPUT_MENTIONS[output], description)
+
+
+def _tools_called_for(description: str) -> list[str]:
+    return [t for t, pattern in WORDS_FOR_TOOLS.items() if _mentions(pattern, description)]
 
 
 def _output_channel(channel, description: str) -> dict:
@@ -240,11 +234,7 @@ def _validate_and_sanitize(spec: dict, description: str) -> tuple[str, dict]:
     if model not in ALLOWED_MODELS:
         model = "auto"
 
-    # Validate tools — drop unknown ones silently
-    raw_tools = spec.get("tools", [])
-    tools = [t for t in raw_tools if t in ALLOWED_TOOLS]
-    # Tools that send messages or read the user's things: only if the user mentioned them
-    tools = [t for t in dict.fromkeys(tools) if t not in TOOL_MENTIONS or _mentions(TOOL_MENTIONS[t], description)]
+    tools = _tools_called_for(description)
 
     # Build clean spec
     clean = {
@@ -353,7 +343,7 @@ async def build_agent_from_description(description: str) -> dict:
         import re
         slug = re.sub(r'[^a-z0-9-]', '-', description[:30].lower()).strip('-')
         slug = re.sub(r'-+', '-', slug)
-        tools = [t for t, pattern in FALLBACK_MENTIONS.items() if _mentions(pattern, description)]
+        tools = _tools_called_for(description)
         clean_spec = {
             "name": description[:50],
             "model": "fast",

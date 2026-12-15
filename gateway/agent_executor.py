@@ -306,7 +306,9 @@ async def _tool_rag(query: str, sources: list[str]) -> str:
     if not query:
         return "No query provided for RAG."
     if not sources:
-        return "No document sources provided for RAG."
+        sources = _documents()     # all of them
+        if not sources:
+            return "RAG: there are no documents to search. Add some with: peag docs add <file>"
 
     all_chunks: list[tuple[float, str, str]] = []
     refused = []
@@ -315,23 +317,23 @@ async def _tool_rag(query: str, sources: list[str]) -> str:
     for src in sources:
         try:
             if "://" not in src:
-                src = _docs_path(src)
-                ext = os.path.splitext(src)[1].lower()
+                path = _docs_path(src)
+                ext = os.path.splitext(path)[1].lower()
                 if ext == ".pdf":
                     try:
                         import pypdf
-                        reader = pypdf.PdfReader(src)
+                        reader = pypdf.PdfReader(path)
                         text = "\n".join(p.extract_text() or "" for p in reader.pages[:20])
                     except ImportError:
                         text = f"[PDF reading requires pypdf: {src}]"
                 elif ext in (".txt", ".md", ".rst"):
-                    with open(src, "r", encoding="utf-8", errors="ignore") as f:
+                    with open(path, "r", encoding="utf-8", errors="ignore") as f:
                         text = f.read()
                 elif ext == ".csv":
-                    with open(src, "r", encoding="utf-8", errors="ignore") as f:
+                    with open(path, "r", encoding="utf-8", errors="ignore") as f:
                         text = f.read(20000)
                 else:
-                    with open(src, "r", encoding="utf-8", errors="ignore") as f:
+                    with open(path, "r", encoding="utf-8", errors="ignore") as f:
                         text = f.read(20000)
             else:
                 text = (await _download(src))[:20000]
@@ -582,9 +584,9 @@ ALL_TOOL_SCHEMAS = {
             "properties": {
                 "query":   {"type": "string", "description": "Search query"},
                 "sources": {"type": "array", "items": {"type": "string"},
-                            "description": "Files in the documents folder, or web addresses"},
+                            "description": "Documents or web addresses; leave out to search all documents"},
             },
-            "required": ["query", "sources"],
+            "required": ["query"],
         },
     },
     "slack": {

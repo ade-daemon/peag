@@ -287,27 +287,41 @@ def tools_kept(description, tools):
     )[1]["tools"]
 
 
-def test_the_builder_drops_tools_for_things_the_user_never_mentioned():
+def test_the_builder_ignores_the_tools_the_model_gives():
     every = sorted(agent_builder.ALLOWED_TOOLS)
-    assert tools_kept("Explain what a word means in one short sentence", every) == ["code_runner", "web_search"]
+    assert tools_kept("Explain what a word means in one short sentence", every) == []
 
 
-def test_the_builder_keeps_tools_for_things_the_user_mentioned():
-    every = sorted(agent_builder.ALLOWED_TOOLS)
+@pytest.mark.parametrize("description, tools", [
+    ("An agent that answers staff questions from our HR documents", ["file_reader", "rag"]),
+    ("Answer questions about the leave policy", ["file_reader", "rag"]),
+    ("Summarise the reports in the handbook", ["file_reader", "rag"]),
+    ("An agent that finds the latest news about a topic and summarises it", ["web_search"]),
+    ("Tell me the weather in Lagos every morning", ["web_search"]),
+    ("Research a company and write a python script to chart its prices", ["web_search", "code_runner"]),
+    ("An agent that turns a recipe into a shopping list", []),
+    ("An agent that explains what a word means in one short sentence", []),
+])
+def test_the_builder_gives_the_tools_the_description_calls_for(description, tools):
+    assert tools_kept(description, []) == tools
+
+
+def test_every_tool_has_words_that_call_for_it():
     assert set(tools_kept(
-        "Read the PDF files from our manuals, update my Notion and Google Docs, then email bob@example.com and post on Slack",
-        every,
+        "Research the news, read the PDF files from our manuals with a python script, update my Notion "
+        "and Google Docs, then email bob@example.com and post on Slack",
+        [],
     )) == agent_builder.ALLOWED_TOOLS
 
 
-def test_the_builder_shows_the_model_no_tools_to_copy():
-    assert '"tools": [],' in agent_builder.BUILDER_SYSTEM_PROMPT
+def test_the_builder_doesnt_ask_the_model_for_tools():
+    assert '"tools"' not in agent_builder.BUILDER_SYSTEM_PROMPT
 
 
 @pytest.mark.parametrize("description, tools", [
     ("Explain what a word means whenever I run it", []),          # "run" is not code
     ("Find the latest news on the web", ["web_search"]),
-    ("Write a python script that renames my files", ["file_reader", "code_runner"]),
+    ("Write a python script that renames my files", ["file_reader", "rag", "code_runner"]),
 ])
 def test_without_the_models_answer_tools_come_from_whole_words(gateway, models, monkeypatch, description, tools):
     created = []
@@ -364,3 +378,14 @@ def test_asking_for_a_document_that_isnt_there_names_those_that_are(docs):
     assert use("file_reader", path="notse.txt") == (
         "There is no document notse.txt. The documents you can read: notes.txt."
     )
+
+
+def test_a_document_search_without_sources_searches_every_document(docs):
+    (docs / "leave.md").write_text("Staff get 24 days of leave.")
+    found = use("rag", query="days of leave")
+    assert found.startswith("[Source: leave.md") and "The meeting is on Tuesday." in found
+
+
+def test_a_document_search_without_documents_says_how_to_add_them(docs):
+    (docs / "notes.txt").unlink()
+    assert "peag docs add" in use("rag", query="leave")

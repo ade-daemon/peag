@@ -71,7 +71,7 @@ BUILTIN_TOOLS = [
         "default_model": "smart",
         "parameters": {
             "query": {"type": "string", "description": "Search query", "required": True},
-            "sources": {"type": "array", "description": "List of document paths or URLs", "required": False},
+            "sources": {"type": "array", "description": "Documents or web addresses; leave out to search all documents", "required": False},
         },
     },
     {
