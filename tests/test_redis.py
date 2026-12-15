@@ -35,7 +35,9 @@ class Server:
 
 @pytest.fixture
 def server():
-    return Server()
+    server = Server()
+    yield server
+    server.answering = True  # so the client's thread stops trying
 
 
 @pytest.fixture

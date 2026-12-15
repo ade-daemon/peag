@@ -266,8 +266,9 @@ check_model_memory() {
   done
   if [ "$nodes" -eq 1 ] && [ $(((fast_gb + smart_gb) * 1024)) -gt "$free_mb" ]; then
     warn "Not enough memory to run both models at once (${fast_gb}GB + ${smart_gb}GB)."
-    echo "  While one is running, requests for the other will fail until the first has"
-    echo "  been idle long enough to stop (5 to 10 minutes). Smaller models avoid this."
+    echo "  While one is running, requests for the other by name will fail until the first"
+    echo "  has been idle long enough to stop (5 to 10 minutes), and peag-auto answers with"
+    echo "  the one that is running. Smaller models avoid this."
   fi
 }
 

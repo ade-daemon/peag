@@ -239,7 +239,7 @@ For the model, use any of these (`GET /v1/models` lists them):
 
 | Model | What answers |
 |-------|--------------|
-| `peag-auto` | PEAG picks the fast or the smart model to suit the request |
+| `peag-auto` | PEAG picks the fast or the smart model to suit the request. If there isn't enough memory to start it while the other is running, the other answers |
 | `fast`, `smart` | That tier, whichever model it runs at the moment |
 | A model's own name, e.g. `qwen2.5:1.5b` | The tier that runs that model |
 

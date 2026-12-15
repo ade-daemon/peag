@@ -17,13 +17,17 @@ OLLAMA_IMAGE = os.getenv("PEAG_OLLAMA_IMAGE", "ollama/ollama:0.40.22")
 UNSCHEDULABLE_GRACE_SECONDS = int(os.getenv("PEAG_UNSCHEDULABLE_GRACE_SECONDS", "10"))
 
 
-# model name → (time, reason) of its last failed start, so that every request
-# waiting on it reports the reason, not only the one that removed the pod
-_last_failure: dict[str, tuple[float, str]] = {}
-
-
 class ModelUnavailable(RuntimeError):
     """The model can't serve requests. The message is written for the end user."""
+
+
+class ModelDoesntFit(ModelUnavailable):
+    """There isn't enough free memory or CPU for the model at the moment."""
+
+
+# model name → (time, reason) of its last failed start, so that every request
+# waiting on it reports the reason, not only the one that removed the pod
+_last_failure: dict[str, tuple[float, ModelUnavailable]] = {}
 
 
 def _load_kube_config():
@@ -355,7 +359,7 @@ def _quantity(requests: dict, limits: dict, resource: str) -> str:
     return str(requests.get(resource) or limits.get(resource) or "?")
 
 
-def _explain_unschedulable(model_name: str, pod, message: str) -> str:
+def _explain_unschedulable(model_name: str, pod, message: str) -> ModelUnavailable:
     """Turn the Kubernetes scheduler's message into something a user can act on."""
     resources = pod.spec.containers[0].resources
     req = (resources.requests if resources else None) or {}
@@ -382,10 +386,13 @@ def _explain_unschedulable(model_name: str, pod, message: str) -> str:
         # e.g. taints, node affinity, volume problems: pass on what Kubernetes said
         reasons.append(message.split(" preemption:")[0].strip().rstrip(".") or "no node accepts it")
 
-    return f"Model '{model_name}' can't start: {'; '.join(reasons)}."
+    # A missing GPU isn't a matter of waiting for room, so that stays an error of its own
+    full = "Insufficient memory" in message or "Insufficient cpu" in message
+    error = ModelDoesntFit if full and "nvidia.com/gpu" not in message else ModelUnavailable
+    return error(f"Model '{model_name}' can't start: {'; '.join(reasons)}.")
 
 
-def _unschedulable_reason(model_name: str, grace: int) -> str | None:
+def _unschedulable_reason(model_name: str, grace: int) -> ModelUnavailable | None:
     """
     Why Kubernetes can't place the model's pod on any node, or None if it can
     (or if it has been trying for less than `grace` seconds).
@@ -416,7 +423,9 @@ def _unschedulable_reason(model_name: str, grace: int) -> str | None:
     return reason
 
 
-async def stop_if_unschedulable(model_name: str, grace: int = UNSCHEDULABLE_GRACE_SECONDS) -> str | None:
+async def stop_if_unschedulable(
+    model_name: str, grace: int = UNSCHEDULABLE_GRACE_SECONDS
+) -> ModelUnavailable | None:
     """
     If the model's pod can't be placed on any node, remove it and return the reason.
 
@@ -430,6 +439,12 @@ async def stop_if_unschedulable(model_name: str, grace: int = UNSCHEDULABLE_GRAC
         _last_failure[model_name] = (time.monotonic(), reason)
         await scale_to_zero(model_name)
     return reason
+
+
+def didnt_fit_recently(model_name: str, seconds: int = 300) -> bool:
+    """Whether there was no room for the model when it was last started, not long ago."""
+    failed_at, reason = _last_failure.get(model_name, (0.0, None))
+    return isinstance(reason, ModelDoesntFit) and time.monotonic() - failed_at < seconds
 
 
 async def check_startup(model_name: str) -> bool:
@@ -454,9 +469,9 @@ async def check_startup(model_name: str) -> bool:
     except ApiException as e:
         if e.status == 404:
             set_state(model_name, ModelState.COLD)
-            failed_at, reason = _last_failure.get(model_name, (0.0, ""))
+            failed_at, reason = _last_failure.get(model_name, (0.0, None))
             if reason and time.monotonic() - failed_at < 15:
-                raise ModelUnavailable(reason)  # another request just found out why
+                raise reason  # another request just found out why
             # Otherwise it was removed by `peag set-model` or by hand
             raise ModelUnavailable(
                 f"Model '{model_name}' was stopped while it was starting. Try again."
@@ -468,7 +483,7 @@ async def check_startup(model_name: str) -> bool:
         return False
 
     if reason:
-        raise ModelUnavailable(reason)
+        raise reason
     return False
 
 

@@ -15,8 +15,8 @@ from state import (
 )
 from model_client import REPLY_TIMEOUT_SECONDS, model_client
 from scheduler import (
-    UNSCHEDULABLE_GRACE_SECONDS, ModelUnavailable, backend_model, check_startup, ensure_warm,
-    find_model, list_model_configs, spin_up, wait_until_warm, _get_model_config
+    UNSCHEDULABLE_GRACE_SECONDS, ModelDoesntFit, ModelUnavailable, backend_model, check_startup,
+    didnt_fit_recently, ensure_warm, find_model, list_model_configs, spin_up, wait_until_warm, _get_model_config
 )
 from task_intelligence import extract_prompt, is_chat_housekeeping, route
 
@@ -101,9 +101,19 @@ async def model_state(model_name: str):
 AUTO_MODEL = "peag-auto"  # lets PEAG pick the model that suits the prompt
 
 
+def _is_auto(name: str) -> bool:
+    return name.removesuffix(":latest") == AUTO_MODEL
+
+
+def _running_instead(tier: str) -> str | None:
+    """The other tier, if it is running or starting."""
+    other = "smart" if tier == "fast" else "fast"
+    return other if get_state(other) != ModelState.COLD else None
+
+
 def _choose_model(name: str, messages: list) -> tuple[str, str] | None:
     """The ModelConfig for a requested model and the Ollama model it runs, or None."""
-    if name.removesuffix(":latest") == AUTO_MODEL:
+    if _is_auto(name):
         prompt = extract_prompt(messages) or ""
         if is_chat_housekeeping(prompt):
             # Any model can do these, so don't start a second one just for them
@@ -113,7 +123,30 @@ def _choose_model(name: str, messages: list) -> tuple[str, str] | None:
         else:
             task_type, name, complexity = route(prompt, is_agent=False)
             logger.info(f"{AUTO_MODEL}: task={task_type} complexity={complexity} → {name}")
+            # Finding out again that it doesn't fit would take 10 seconds for every prompt
+            if get_state(name) == ModelState.COLD and didnt_fit_recently(name):
+                other = _running_instead(name)
+                if other:
+                    logger.info(f"{AUTO_MODEL}: no room for {name} → {other}")
+                    name = other
     return find_model(name)
+
+
+async def _answer(requested: str, found: tuple[str, str], send):
+    """
+    Return send(*found), the reply of the model that _choose_model found. If there is
+    no room for a model that PEAG picked itself, the one that is already running
+    answers instead. Someone who asked for a model by name gets the error.
+    """
+    try:
+        return await send(*found)
+    except ModelDoesntFit:
+        other = _running_instead(found[0]) if _is_auto(requested) else None
+        found_other = await asyncio.to_thread(find_model, other) if other else None
+        if not found_other:
+            raise
+        logger.info(f"{AUTO_MODEL}: no room for {found[0]} → {other}")
+        return await send(*found_other)
 
 
 # The longest reply, in tokens, to a request Open WebUI makes by itself. Small models
@@ -178,14 +211,17 @@ async def _chat(requested: str, body: dict, request: Request):
             status_code=404,
             detail=f"There is no model '{requested}'. Available models: {available}",
         )
-    model_name, actual_model = found
+    return await _answer(requested, found, lambda *model: _chat_with(*model, requested, body, request))
+
+
+async def _chat_with(model_name: str, actual_model: str, requested: str, body: dict, request: Request):
     logger.info(f"Request for model: {requested} → {model_name} ({actual_model})")
     body = _limit_housekeeping(
         body.get("messages") or [], {**body, "model": actual_model}, "max_tokens"
     )
 
     state = get_state(model_name)
-    start_type = "auto" if requested.removesuffix(":latest") == AUTO_MODEL else state.value
+    start_type = "auto" if _is_auto(requested) else state.value
     REQUEST_COUNTER.labels(model=actual_model, start_type=start_type).inc()
     increment_pending(model_name)
     update_last_request(model_name)
@@ -297,8 +333,20 @@ async def ollama_passthrough(path: str, request: Request):
     """
     body = await request.body()
 
-    config_name = None
-    target = f"http://ollama.ai.svc.cluster.local:{OLLAMA_PORT}"  # unless a tier has the model
+    async def send(config_name: str | None, target: str, content: bytes):
+        return await _relay(
+            request, config_name, request.method, f"{target}/api/{path}",
+            content=content, headers={"Content-Type": "application/json"},
+        )
+
+    async def send_to_tier(config_name: str, actual_model: str):
+        await ensure_warm(config_name)
+        update_last_request(config_name)
+        options = _limit_housekeeping(
+            parsed.get("messages") or [], parsed.get("options") or {}, "num_predict"
+        )
+        changes = {"model": actual_model, **({"options": options} if options else {})}
+        return await send(config_name, model_url(config_name), json.dumps({**parsed, **changes}).encode())
 
     try:
         parsed = json.loads(body)
@@ -309,21 +357,10 @@ async def ollama_passthrough(path: str, request: Request):
     if requested:
         found = await asyncio.to_thread(_choose_model, requested, parsed.get("messages") or [])
         if found:
-            config_name, actual_model = found
-            await ensure_warm(config_name)
-            update_last_request(config_name)
-            options = _limit_housekeeping(
-                parsed.get("messages") or [], parsed.get("options") or {}, "num_predict"
-            )
-            if options:
-                parsed["options"] = options
-            body = json.dumps({**parsed, "model": actual_model}).encode()
-            target = model_url(config_name)
+            return await _answer(requested, found, send_to_tier)
 
-    return await _relay(
-        request, config_name, request.method, f"{target}/api/{path}",
-        content=body, headers={"Content-Type": "application/json"},
-    )
+    # No tier has the model, so it is up to the plain Ollama server
+    return await send(None, f"http://ollama.ai.svc.cluster.local:{OLLAMA_PORT}", body)
 
 
 # ── Internal proxy helpers ────────────────────────────────────────────────────

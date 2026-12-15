@@ -115,6 +115,124 @@ def test_open_webui_gets_the_reason_as_text(gateway, cluster):
     assert reply.status_code == 503 and "not enough free memory" in reply.json()["error"]
 
 
+NEEDS_SMART = "Write a python function"
+CHAT_APIS = pytest.mark.parametrize("path, options", [
+    ("/v1/chat/completions", {}), ("/v1/chat/completions", {"stream": True}), ("/api/chat", {}),
+])
+
+
+@pytest.fixture
+def auto(gateway):
+    """Send a prompt to peag-auto."""
+    def send(prompt, path="/v1/chat/completions", **options):
+        messages = [{"role": "user", "content": prompt}]
+        return gateway.post(path, json={"model": "peag-auto", "messages": messages, **options})
+    return send
+
+
+@CHAT_APIS
+@pytest.mark.parametrize("prompt, running, runs", [
+    ("Say hi", "smart", "llama3"), (NEEDS_SMART, "fast", "qwen2.5:1.5b"),
+])
+@pytest.mark.parametrize("message", [NO_MEMORY, "0/1 nodes are available: 1 Insufficient cpu."])
+def test_auto_uses_the_running_model_if_the_other_doesnt_fit(
+    auto, cluster, models, redis, path, options, prompt, running, runs, message
+):
+    cluster.running(running)
+    cluster.unschedulable = message
+    reply = auto(prompt, path, **options)
+    assert reply.status_code == 200 and "Hi" in reply.text
+    assert [(server, body["model"]) for server, _, body in models.requests] == [(running, runs)]
+    assert list(cluster.deployments) == [f"peag-{running}"]
+    assert pending(redis, "fast") == pending(redis, "smart") == 0
+
+
+def test_everyone_waiting_gets_the_running_model(cluster, models):
+    cluster.running("smart")
+    cluster.unschedulable = NO_MEMORY
+    assert [r.status_code for r in ask_together("peag-auto", "peag-auto", "peag-auto")] == [200] * 3
+    assert [server for server, _, _ in models.requests] == ["smart"] * 3
+
+
+@CHAT_APIS
+def test_auto_doesnt_try_again_for_every_prompt(auto, cluster, models, path, options):
+    cluster.running("smart")
+    cluster.unschedulable = NO_MEMORY
+    assert [auto("Say hi", path, **options).status_code for _ in range(3)] == [200] * 3
+    assert cluster.created == ["peag-fast"]
+    # Once there is room, it goes back to the model that suits the prompt
+    cluster.unschedulable = None
+    failed_at, reason = scheduler._last_failure["fast"]
+    scheduler._last_failure["fast"] = (failed_at - 301, reason)  # five minutes ago
+    assert auto("Say hi", path, **options).status_code == 200
+    assert models.requests[-1][0] == "fast"
+
+
+def test_auto_tries_again_once_the_running_model_has_stopped(auto, cluster, models):
+    cluster.running("smart")
+    cluster.unschedulable = NO_MEMORY
+    auto("Say hi")
+    cluster.remove("smart")
+    state.set_state("smart", ModelState.COLD)
+    cluster.unschedulable = None
+    assert auto("Say hi").status_code == 200
+    assert models.requests[-1][0] == "fast"
+
+
+@CHAT_APIS
+def test_auto_waits_for_the_other_model_if_that_is_starting(
+    auto, cluster, models, monkeypatch, path, options
+):
+    cluster.running("smart")
+    cluster.deployments["peag-smart"].status.ready_replicas = 0
+    state.set_state("smart", ModelState.WARMING)
+    cluster.unschedulable = NO_MEMORY
+    gives_up_on_fast = scheduler.scale_to_zero
+
+    async def then_smart_is_ready(model):
+        await gives_up_on_fast(model)
+        cluster.deployments["peag-smart"].status.ready_replicas = 1
+    monkeypatch.setattr(scheduler, "scale_to_zero", then_smart_is_ready)
+    assert auto("Say hi", path, **options).status_code == 200
+    assert models.requests[-1][0] == "smart"
+
+
+@CHAT_APIS
+def test_auto_when_the_gateway_wrongly_believes_its_choice_is_running(auto, cluster, models, path, options):
+    cluster.running("fast", "smart")
+    cluster.remove("fast")
+    cluster.unschedulable = NO_MEMORY
+    assert auto("Say hi", path, **options).status_code == 200
+    assert [server for server, _, _ in models.requests] == ["smart"]
+
+
+@CHAT_APIS
+def test_auto_explains_if_nothing_is_running(auto, cluster, path, options):
+    cluster.unschedulable = NO_MEMORY
+    reply = auto("Say hi", path, **options)
+    assert reply.status_code == 503 and "not enough free memory" in reply.text
+    assert cluster.created == ["peag-fast"]
+
+
+@CHAT_APIS
+@pytest.mark.parametrize("name", ["fast", "qwen2.5:1.5b"])
+def test_a_model_asked_for_by_name_is_never_replaced(gateway, cluster, models, path, options, name):
+    cluster.running("smart")
+    cluster.unschedulable = NO_MEMORY
+    body = {"model": name, "messages": [{"role": "user", "content": "Say hi"}], **options}
+    for _ in range(2):
+        reply = gateway.post(path, json=body)
+        assert reply.status_code == 503 and "not enough free memory" in reply.text
+    assert models.requests == []
+
+
+def test_auto_still_reports_a_missing_gpu(auto, cluster):
+    cluster.running("fast")
+    cluster.unschedulable = "0/2 nodes are available: 1 Insufficient memory, 1 Insufficient nvidia.com/gpu."
+    reply = auto(NEEDS_SMART)
+    assert reply.status_code == 503 and "no free GPU" in reply.text
+
+
 def test_everyone_waiting_gets_the_reason(cluster):
     cluster.unschedulable = NO_MEMORY
     for reply in ask_together("smart", "smart", "smart"):
@@ -128,7 +246,7 @@ def test_the_reason_reaches_a_request_that_finds_the_model_gone(cluster):
         await scheduler.stop_if_unschedulable("smart")
         await scheduler.check_startup("smart")
     cluster.unschedulable = NO_MEMORY
-    with pytest.raises(scheduler.ModelUnavailable, match="not enough free memory"):
+    with pytest.raises(scheduler.ModelDoesntFit, match="not enough free memory"):  # so peag-auto can fall back
         asyncio.run(another_request_gives_up_first())
 
 
