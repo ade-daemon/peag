@@ -188,8 +188,14 @@ class FakeModels:
         self.cluster = cluster
         self.requests = []   # (server, path, body)
         self.respond = None  # async (server, body) -> httpx.Response, to replace the normal reply
+        self.web = {}        # pages on the internet: URL → text or httpx.Response
+        self.fetched = []    # every URL anything asked for
 
     async def handle(self, request: httpx.Request) -> httpx.Response:
+        self.fetched.append(str(request.url))
+        if str(request.url) in self.web:
+            page = self.web[str(request.url)]
+            return page if isinstance(page, httpx.Response) else httpx.Response(200, text=page)
         server = request.url.host.split(".")[0].removeprefix("peag-")  # "fast", "smart" or "ollama"
         if server != "ollama" and not self.cluster.is_ready(server):
             raise httpx.ConnectError("connection refused", request=request)

@@ -1,5 +1,7 @@
+import asyncio
 import httpx
 import json
+import os
 import logging
 from datetime import datetime, timezone
 from kubernetes import client, config as kube_config
@@ -61,8 +63,11 @@ def _get_all_agent_configs() -> list[dict]:
 
 # ── Tool execution ────────────────────────────────────────────────────────────────────────────
 
-async def _run_tool(tool_name: str, tool_input: dict) -> str:
-    """Execute a tool and return the result as a string."""
+async def _run_tool(tool_name: str, tool_input: dict, allowed: list[str]) -> str:
+    """Execute one of the agent's tools and return the result as a string."""
+    if tool_name not in allowed:
+        logger.warning(f"The model asked for {tool_name}, which this agent doesn't have")
+        return f"This agent doesn't have the tool '{tool_name}'. Its tools: {', '.join(allowed) or 'none'}."
     logger.info(f"Running tool: {tool_name} with input: {tool_input}")
 
     match tool_name:
@@ -104,22 +109,113 @@ async def _run_tool(tool_name: str, tool_input: dict) -> str:
             return f"Tool '{tool_name}' is not recognised. Available tools: web_search, file_reader, code_runner, rag, slack, email, google_docs, notion."
 
 
+SEARCH_SECONDS = 30
+
+
+def _search(query: str) -> list[dict]:
+    from ddgs import DDGS
+    from ddgs.exceptions import DDGSException
+    try:
+        # Tries several search services: any one of them often finds nothing
+        return DDGS(timeout=5).text(query, max_results=5)
+    except DDGSException as e:
+        if "no results" in str(e).lower():
+            return []
+        raise
+
+
 async def _tool_web_search(query: str) -> str:
-    """Search the web using DuckDuckGo — no API key required."""
+    """Search the web — no API key required."""
     if not query:
         return "No search query provided."
     try:
-        from duckduckgo_search import DDGS
-        results = []
-        with DDGS() as ddgs:
-            for r in ddgs.text(query, max_results=5):
-                results.append(f"Title: {r['title']}\nURL: {r['href']}\nSummary: {r['body']}\n")
-        if not results:
-            return "No results found."
-        return "\n---\n".join(results)
+        # The search library waits on the network; in a thread, other requests go on
+        found = await asyncio.wait_for(asyncio.to_thread(_search, query), SEARCH_SECONDS)
+    except asyncio.TimeoutError:
+        return (f"Web search failed: no search service answered within {SEARCH_SECONDS} seconds. "
+                "This machine may not be connected to the internet.")
     except Exception as e:
         logger.error(f"Web search error: {e}")
-        return f"Web search failed: {e}"
+        return (f"Web search failed: no search service could be reached ({str(e)[:150]}). "
+                "This machine may not be connected to the internet.")
+    if not found:
+        return "No results found."
+    return "\n---\n".join(_result(r) for r in found)
+
+
+def _result(r: dict) -> str:
+    link = r.get("href", "")
+    # Some services give links that only work on their own site: leave those out
+    link = f"URL: {link}\n" if link.startswith(("http://", "https://")) else ""
+    return f"Title: {r.get('title', '')}\n{link}Summary: {r.get('body', '')}\n"
+
+
+# ── Where agents may read from ────────────────────────────────────────────────────────────────
+# A web page an agent reads can tell it what to do next. Without these limits it could have
+# the agent read the gateway's own secrets (its cluster login, the API keys) or the services
+# inside the cluster, and send them on.
+
+DOCS_DIR = os.getenv("PEAG_DOCS_DIR", "/data/docs")
+MAX_DOWNLOAD_BYTES = 2_000_000
+
+
+def _docs_path(path: str) -> str:
+    """The file, if it is inside the documents folder. Raises PermissionError if not."""
+    docs = os.path.realpath(DOCS_DIR)
+    if not os.path.isdir(docs):
+        raise PermissionError(f"Agents can only read files in {DOCS_DIR}, and this gateway has no such folder.")
+    full = os.path.realpath(os.path.join(docs, path))   # follows links and "..", like opening it would
+    if os.path.commonpath([full, docs]) != docs:
+        raise PermissionError(f"Agents can only read files in {DOCS_DIR}: {path} is outside it.")
+    return full
+
+
+def _check_public_url(url: str) -> None:
+    """Raises PermissionError unless every address the URL's host has is on the internet."""
+    import ipaddress, socket
+    from urllib.parse import urlsplit
+    parts = urlsplit(url)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise PermissionError(f"Only http and https addresses can be read: {url}")
+    try:
+        addresses = {a[4][0] for a in socket.getaddrinfo(parts.hostname, parts.port or 443)}
+    except socket.gaierror:
+        raise PermissionError(f"{parts.hostname} could not be found. This machine may not be connected to the internet.")
+    for address in addresses:
+        if not ipaddress.ip_address(address.split("%")[0]).is_global:
+            raise PermissionError(
+                f"Agents can only read addresses on the internet, not this machine or its network: {url}"
+            )
+
+
+MAX_REDIRECTS = 5
+
+
+async def _download(url: str) -> str:
+    """The page's text. Every address it passes through is checked, redirects included."""
+    async with httpx.AsyncClient(timeout=15.0, headers={"User-Agent": "PEAG-agent/1.0"}) as h:
+        for _ in range(MAX_REDIRECTS + 1):
+            await asyncio.to_thread(_check_public_url, url)
+            async with h.stream("GET", url) as r:
+                if r.is_redirect:
+                    url = str(r.url.join(r.headers.get("location", "")))
+                    continue
+                r.raise_for_status()
+                body = b""
+                async for chunk in r.aiter_bytes():
+                    body += chunk
+                    if len(body) >= MAX_DOWNLOAD_BYTES:
+                        break
+                text = body.decode(r.encoding or "utf-8", errors="ignore")
+                return _html_text(text) if "html" in r.headers.get("content-type", "") else text
+    raise PermissionError(f"{url} redirected more than {MAX_REDIRECTS} times")
+
+
+def _html_text(page: str) -> str:
+    import html, re
+    page = re.sub(r"(?is)<(script|style|noscript|svg)\b.*?</\1>", " ", page)
+    page = re.sub(r"(?s)<[^>]+>", " ", page)
+    return re.sub(r"\s+", " ", html.unescape(page)).strip()
 
 
 async def _tool_file_reader(path: str) -> str:
@@ -127,7 +223,10 @@ async def _tool_file_reader(path: str) -> str:
     if not path:
         return "No file path provided."
     try:
-        import os
+        try:
+            path = _docs_path(path)
+        except PermissionError as e:
+            return f"File read failed: {e}"
         if not os.path.exists(path):
             return f"File not found: {path}"
 
@@ -187,14 +286,14 @@ async def _tool_rag(query: str, sources: list[str]) -> str:
     if not sources:
         return "No document sources provided for RAG."
 
-    import os
-
     all_chunks: list[tuple[float, str, str]] = []
+    refused = []
     query_words = set(query.lower().split())
 
     for src in sources:
         try:
-            if os.path.exists(src):
+            if "://" not in src:
+                src = _docs_path(src)
                 ext = os.path.splitext(src)[1].lower()
                 if ext == ".pdf":
                     try:
@@ -213,9 +312,7 @@ async def _tool_rag(query: str, sources: list[str]) -> str:
                     with open(src, "r", encoding="utf-8", errors="ignore") as f:
                         text = f.read(20000)
             else:
-                async with httpx.AsyncClient(timeout=15.0) as h:
-                    r = await h.get(src)
-                    text = r.text[:20000]
+                text = (await _download(src))[:20000]
 
             words = text.split()
             chunk_size = 300
@@ -228,9 +325,10 @@ async def _tool_rag(query: str, sources: list[str]) -> str:
 
         except Exception as e:
             logger.warning(f"RAG: could not read source {src}: {e}")
+            refused.append(str(e))
 
     if not all_chunks:
-        return f"RAG: could not read any of the provided sources: {sources}"
+        return f"RAG: could not read any of the provided sources: {' '.join(refused) or sources}"
 
     top = sorted(all_chunks, key=lambda x: x[0], reverse=True)[:5]
     parts = []
@@ -445,11 +543,11 @@ ALL_TOOL_SCHEMAS = {
     },
     "file_reader": {
         "name": "file_reader",
-        "description": "Read a file from disk (txt, md, json, yaml, csv, pdf)",
+        "description": "Read a file from the documents folder (txt, md, json, yaml, csv, pdf)",
         "parameters": {
             "type": "object",
             "properties": {
-                "path": {"type": "string", "description": "Absolute path to the file"}
+                "path": {"type": "string", "description": "The file's name in the documents folder"}
             },
             "required": ["path"],
         },
@@ -462,7 +560,7 @@ ALL_TOOL_SCHEMAS = {
             "properties": {
                 "query":   {"type": "string", "description": "Search query"},
                 "sources": {"type": "array", "items": {"type": "string"},
-                            "description": "File paths or URLs to search"},
+                            "description": "Files in the documents folder, or web addresses"},
             },
             "required": ["query", "sources"],
         },
@@ -523,6 +621,27 @@ ALL_TOOL_SCHEMAS = {
 }
 
 
+async def _searched_first(user_message: str, as_tool_call: bool) -> list[dict]:
+    """The messages that show the model a web search for the user's message and its results."""
+    query = user_message.strip()[:300]
+    logger.info(f"Searching the web before the model answers: {query[:100]}")
+    found = await _tool_web_search(query)
+    if not as_tool_call:
+        return [{"role": "system", "content": f"A web search for the user's message found:\n\n{found}"}]
+    return [
+        {"role": "assistant", "content": "", "tool_calls": [{
+            "id": "search-first", "type": "function",
+            "function": {"name": "web_search", "arguments": json.dumps({"query": query})},
+        }]},
+        {"role": "tool", "tool_call_id": "search-first", "content": found},
+    ]
+
+
+MAX_ITERATIONS = 5
+# Small models can get stuck repeating themselves and write until stopped
+AGENT_REPLY_TOKENS = 2000
+
+
 # ── Agent loop ────────────────────────────────────────────────────────────────────────────────
 
 async def run_agent(
@@ -558,6 +677,12 @@ async def run_agent(
     elif model_preference == "fast":
         config_name = "fast"
     else:
+        config_name = "smart"
+    # The small models fast usually has hardly ever call a tool: qwen2.5:1.5b, the installer's
+    # choice, called none in 27 tries. Agents that need the model to call one run on smart.
+    # web_search doesn't: it runs before the model answers (below).
+    if set(tools) - {"web_search"} and config_name != "smart":
+        logger.info(f"Agent '{agent_name}' has tools ({', '.join(tools)}), so it runs on smart")
         config_name = "smart"
 
     # ── Ensure model is warm ──────────────────────────────────────────────────────────────────────────
@@ -597,26 +722,30 @@ async def run_agent(
             logger.warning(f"Agent '{agent_name}' lists unknown tool '{tool_name}' — skipping")
 
     # ── Build messages ────────────────────────────────────────────────────────────────────────────────────
-    messages = [{"role": "system", "content": system_prompt}]
+    today = datetime.now(timezone.utc).strftime("%A %d %B %Y")
+    messages = [{"role": "system", "content": f"{system_prompt}\n\nToday is {today}."}]
     if conversation_history:
         messages.extend(conversation_history[-10:])
     messages.append({"role": "user", "content": user_message})
 
-    # ── Agent loop (max 5 iterations to prevent infinite loops) ───────────────────────────────────────────────────────────────────────────────────
-    max_iterations = 5
-    iteration = 0
+    # Search first, so that any model answers from what's on the web, not from memory.
+    # It can still search again.
+    if "web_search" in tools:
+        messages.extend(await _searched_first(user_message, supports_tools and bool(tool_definitions)))
 
+    # ── Agent loop: at most 5 model calls ───────────────────────────────────────────────────────
     async with model_client(config_name) as http:
-        while iteration < max_iterations:
-            iteration += 1
+        for iteration in range(1, MAX_ITERATIONS + 1):
             logger.info(f"Agent loop iteration {iteration}")
 
             payload = {
                 "model": actual_model,
                 "messages": messages,
                 "stream": False,
+                "max_tokens": AGENT_REPLY_TOKENS,
             }
-            if supports_tools and tool_definitions:
+            # The last call offers no tools, so the model has to answer with what it has
+            if supports_tools and tool_definitions and iteration < MAX_ITERATIONS:
                 payload["tools"] = tool_definitions
 
             resp = await http.post(
@@ -637,7 +766,7 @@ async def run_agent(
                         tool_input = json.loads(tool_call["function"]["arguments"])
                     except Exception:
                         tool_input = {}
-                    tool_result = await _run_tool(tool_name, tool_input)
+                    tool_result = await _run_tool(tool_name, tool_input, tools)
                     logger.info(f"Tool {tool_name} result: {tool_result[:100]}...")
                     messages.append({
                         "role": "tool",
@@ -647,7 +776,9 @@ async def run_agent(
                 continue
 
             # ── Final response ─────────────────────────────────────────────────────────────────────────────────────────────
-            final_content = message.get("content", "")
+            final_content = message.get("content") or ""
+            if choice.get("finish_reason") == "length":
+                final_content += f"\n\n[The reply was cut off at {AGENT_REPLY_TOKENS:,} tokens.]"
             logger.info(f"Agent '{agent_name}' completed in {iteration} iteration(s)")
 
             return {
@@ -659,5 +790,7 @@ async def run_agent(
                 "response": final_content,
                 "timestamp": datetime.now(timezone.utc).isoformat(),
             }
+
+    return {"error": f"Agent '{agent_name}' asked for tools {MAX_ITERATIONS} times without answering"}
 
     return {"error": "Agent loop exceeded maximum iterations"}

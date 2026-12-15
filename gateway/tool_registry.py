@@ -36,7 +36,7 @@ BUILTIN_TOOLS = [
     {
         "name": "web_search",
         "label": "Web Search",
-        "description": "Search the web using DuckDuckGo. No API key required.",
+        "description": "Search the web. No API key required; needs an internet connection.",
         "category": "research",
         "default_model": "fast",
         "parameters": {
@@ -46,11 +46,11 @@ BUILTIN_TOOLS = [
     {
         "name": "file_reader",
         "label": "File Reader",
-        "description": "Read files from disk: txt, md, json, yaml, csv, pdf.",
+        "description": "Read files from the gateway's documents folder (/data/docs): txt, md, json, yaml, csv, pdf.",
         "category": "data",
         "default_model": "fast",
         "parameters": {
-            "path": {"type": "string", "description": "Absolute path to the file", "required": True}
+            "path": {"type": "string", "description": "The file's name in the documents folder", "required": True}
         },
     },
     {

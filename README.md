@@ -161,9 +161,9 @@ peag set-model smart mistral:7b
 
 PEAG includes a full agent framework. Agents can:
 
-- Search the web (DuckDuckGo, no API key required)
+- Search the web (no API key required; needs an internet connection)
 - Execute Python code in an isolated sandbox pod (no secrets, no network, non-root, 10s limit)
-- Read files (txt, md, csv, pdf, json)
+- Read files (txt, md, csv, pdf, json) from the gateway's documents folder, `/data/docs`, and pages on the internet. Nothing else: not the gateway's own files, and not addresses on your network. The installer doesn't create this folder yet
 - Send Slack messages
 - Send emails
 - POST to webhooks
