@@ -174,6 +174,17 @@ def route(prompt: str, is_agent: bool = False) -> tuple[str, str, int]:
     return "general", DEFAULT_MODEL, complexity
 
 
+# The levels the router's two choices stand for: tiers are ordered by level, from 1 (the
+# smallest models) up, and a prompt goes to the lowest tier at its level or above
+LEVELS = {"fast": 2, "smart": 4}
+
+
+def level_for(messages: list[dict], is_agent: bool = False) -> int:
+    """The lowest level of model that can answer the conversation's last message well."""
+    task_type, model, complexity = route(extract_prompt(messages) or "", is_agent=is_agent)
+    return LEVELS[model]
+
+
 def is_chat_housekeeping(prompt: str) -> bool:
     """
     Whether a prompt is one that Open WebUI sends by itself around a chat: naming

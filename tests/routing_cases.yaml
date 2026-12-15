@@ -1,0 +1,424 @@
+# What peag-auto should choose: prompts and conversations, each with the lowest level
+# of model that answers it well. tests/test_routing.py scores the router against them.
+#
+# Levels, by what a model of that size can be trusted with:
+#   1  ~0.5B (qwen2.5:0.5b)     greetings, thanks, yes/no, copying and reformatting text
+#   2  ~1.5B (qwen2.5:1.5b)     common facts, definitions, one-step sums, short rewrites,
+#                               labelling or pulling one thing out of a short text
+#   3  ~3B   (llama3.2:3b)      everyday explanations and advice, short emails and stories,
+#                               simple code snippets and queries, summaries of short texts
+#   4  ~8B   (llama3.1:8b)      real code and debugging, word problems and standard proofs,
+#                               analysis with trade-offs, structured extraction, longer writing
+#   5  ~14B  (qwen2.5:14b)      harder code (concurrency, parsers), logic puzzles, expert
+#                               review of contracts or finances, multi-constraint plans
+#   6  ~32B  (qwen2.5:32b)      system design at scale, olympiad maths, security analysis,
+#                               long multi-part expert work
+#   7  ~70B  (llama3.3:70b)     the hardest: new algorithms with proofs, long complex
+#                               documents and code where smaller models make subtle errors
+#
+# A case is either a prompt, or a conversation whose last message is the user's. In a
+# conversation the level is what that last message needs, given what came before.
+
+cases:
+  # ── Level 1 ────────────────────────────────────────────────────────────────
+  - {level: 1, prompt: "Hi!"}
+  - {level: 1, prompt: "Thanks, that's all."}
+  - {level: 1, prompt: "Good morning"}
+  - {level: 1, prompt: "Say hi"}
+  - {level: 1, prompt: "Reply with just OK."}
+  - {level: 1, prompt: "Is Paris in France? Answer yes or no."}
+  - {level: 1, prompt: "Convert this to uppercase: hello world"}
+  - {level: 1, prompt: "What's 2 + 2?"}
+  - {level: 1, prompt: "Repeat after me: the meeting is at 3pm"}
+  - {level: 1, prompt: "Bye!"}
+  - {level: 1, prompt: "Can you hear me?"}
+  - {level: 1, prompt: "Put these words in alphabetical order: pear, apple, mango"}
+  - {level: 1, prompt: "Say \"test\" if you're working"}
+  - {level: 1, prompt: "Turn this into a bullet list: milk, eggs, bread"}
+  - {level: 1, prompt: "ok"}
+  - {level: 1, prompt: "Thank you so much!"}
+  - {level: 1, prompt: "How are you today?"}
+  - {level: 1, prompt: "Make this lowercase: PLEASE CALL ME BACK"}
+  - {level: 1, prompt: "Which is bigger, 10 or 7?"}
+  - {level: 1, prompt: "Respond with an emoji that means happy"}
+  - {level: 1, prompt: "Translate \"yes\" into Spanish"}
+  - {level: 1, prompt: "What day comes after Monday?"}
+  - {level: 1, prompt: "Write the number twelve in digits"}
+  - {level: 1, prompt: "Good night, talk tomorrow"}
+  - {level: 1, prompt: "Is it true that 5 is an odd number?"}
+
+  # ── Level 2 ────────────────────────────────────────────────────────────────
+  - {level: 2, prompt: "What is the capital of France?"}
+  - {level: 2, prompt: "Who wrote Romeo and Juliet?"}
+  - {level: 2, prompt: "What is photosynthesis? One sentence please."}
+  - {level: 2, prompt: "Define \"ephemeral\""}
+  - {level: 2, prompt: "How many days are there in a leap year?"}
+  - {level: 2, prompt: "Translate \"good morning, how are you?\" into French"}
+  - {level: 2, prompt: "Convert 10 kilometres to miles"}
+  - {level: 2, prompt: "What does CPU stand for?"}
+  - {level: 2, prompt: "Name five fruits"}
+  - {level: 2, prompt: "What's the boiling point of water in Fahrenheit?"}
+  - {level: 2, prompt: "Fix the grammar: \"she don't like apples\""}
+  - {level: 2, prompt: "Rewrite this more politely: \"Send me the report now.\""}
+  - {level: 2, prompt: "What is the plural of \"mouse\"?"}
+  - {level: 2, prompt: "Give me a synonym for \"happy\""}
+  - {level: 2, prompt: "When did World War II end?"}
+  - {level: 2, prompt: "What is the largest planet in the solar system?"}
+  - {level: 2, prompt: "How do I decode a barcode on my phone?"}
+  - {level: 2, prompt: "List the days of the week in German"}
+  - {level: 2, prompt: "What's the chemical symbol for gold?"}
+  - {level: 2, prompt: "Explain what a noun is"}
+  - {level: 2, prompt: "Is this review positive or negative? \"I loved this movie, the ending was perfect.\""}
+  - {level: 2, prompt: "Extract the email address from: \"Contact Jane at jane.doe@example.com for details.\""}
+  - {level: 2, prompt: "What time zone is London in?"}
+  - {level: 2, prompt: "How many legs does a spider have?"}
+  - {level: 2, prompt: "Shorten this title: \"A Complete and Comprehensive Guide to Growing Tomatoes at Home\""}
+  - {level: 2, prompt: "What is the opposite of \"ancient\"?"}
+  - {level: 2, prompt: "Which continent is Kenya in?"}
+  - {level: 2, prompt: "What does ASAP mean?"}
+  - {level: 2, prompt: "Turn this into a question: \"The store opens at nine.\""}
+  - {level: 2, prompt: "Name the three primary colours"}
+  - {level: 2, prompt: "What is 15% of 200?"}
+  - {level: 2, prompt: "Sort these numbers from smallest to largest: 42, 7, 19, 3"}
+  - {level: 2, prompt: "Tag this support ticket as billing, technical or account: \"I was charged twice this month.\""}
+  - {level: 2, prompt: "Who painted the Mona Lisa?"}
+  - {level: 2, prompt: "What's the freezing point of water in Celsius?"}
+
+  # ── Level 3 ────────────────────────────────────────────────────────────────
+  - {level: 3, prompt: "Explain how vaccines work to a 10-year-old"}
+  - {level: 3, prompt: "Write a polite email declining a meeting invitation for Thursday"}
+  - {level: 3, prompt: "Write a haiku about rain"}
+  - {level: 3, prompt: "Give me a watering schedule for common houseplants"}
+  - {level: 3, prompt: "Tell me about the classic films of the 1950s"}
+  - {level: 3, prompt: "Any tips for falling asleep faster?"}
+  - {level: 3, prompt: "What's the difference between TCP and UDP?"}
+  - {level: 3, prompt: "Write a Python function that reverses a string"}
+  - {level: 3, prompt: "Suggest five names for a bakery"}
+  - {level: 3, prompt: "Explain what inflation is and why it happens"}
+  - {level: 3, prompt: "Write a short birthday message for my coworker Sam"}
+  - {level: 3, prompt: "How do I make pancakes?"}
+  - {level: 3, prompt: "What are the pros and cons of working from home?"}
+  - level: 3
+    prompt: |
+      Summarise this in three bullet points: Our town council voted on Tuesday to extend the
+      library's opening hours to 9pm on weekdays, starting next month. The change is funded by a
+      grant from the regional arts board and will add two part-time staff. Councillors said demand
+      from students during exam season prompted the decision, and they will review it after a year.
+  - {level: 3, prompt: "Write a 100-word story about a lost cat finding its way home"}
+  - {level: 3, prompt: "Explain the difference between \"affect\" and \"effect\""}
+  - {level: 3, prompt: "How does a refrigerator keep food cold?"}
+  - {level: 3, prompt: "Plan a 3-day trip to Rome for a first-time visitor"}
+  - {level: 3, prompt: "Write a product description for a stainless steel water bottle"}
+  - {level: 3, prompt: "Give me a weekly workout plan for a beginner"}
+  - {level: 3, prompt: "Explain what an API is in simple terms"}
+  - {level: 3, prompt: "What should I check when buying a used car?"}
+  - {level: 3, prompt: "Write a LinkedIn post announcing that I'm starting a new job as a nurse"}
+  - {level: 3, prompt: "Translate into Spanish: \"Our office will be closed on Monday. Please send urgent requests to the support address. We will reply on Tuesday.\""}
+  - {level: 3, prompt: "Explain the basic rules of chess"}
+  - {level: 3, prompt: "What causes the seasons?"}
+  - {level: 3, prompt: "Draft a reminder to my team that the report is due on Friday"}
+  - {level: 3, prompt: "Write an SQL query that selects all users older than 30 from a table called users"}
+  - {level: 3, prompt: "Convert this JSON to YAML: {\"name\": \"web\", \"replicas\": 3, \"ports\": [80, 443]}"}
+  - {level: 3, prompt: "Explain what a for loop does in Python, with an example"}
+  - {level: 3, prompt: "Give me 10 interview questions for a customer service role"}
+  - {level: 3, prompt: "What is the difference between a virus and a bacterium?"}
+  - {level: 3, prompt: "Write a limerick about a programmer"}
+  - {level: 3, prompt: "Explain compound interest with an example"}
+  - {level: 3, prompt: "How do I change a flat tyre?"}
+  - {level: 3, prompt: "Write a bash command that counts the lines in all .txt files in a folder"}
+  - {level: 3, prompt: "Describe the water cycle"}
+  - {level: 3, prompt: "Write a thank-you note to my daughter's teacher"}
+  - {level: 3, prompt: "Explain what Kubernetes is in two paragraphs"}
+  - {level: 3, prompt: "Solve 3x + 7 = 2x - 5"}
+  - {level: 3, prompt: "Rewrite this to sound firm but polite: \"You still haven't paid us. Pay now or we stop working.\""}
+  - {level: 3, prompt: "Write a short speech for my best friend's wedding, about two minutes long"}
+
+  # ── Level 4 ────────────────────────────────────────────────────────────────
+  - {level: 4, prompt: "A train leaves at 3pm going 60 km/h, another leaves the same station at 4pm going 80 km/h in the same direction. When does the second catch up?"}
+  - {level: 4, prompt: "What is the time complexity of quicksort and why is its worst case quadratic?"}
+  - level: 4
+    prompt: |
+      My Python script crashes. Here is the traceback:
+        File "report.py", line 14, in build
+          total += row["amount"]
+      KeyError: 'amount'
+      The CSV has a header line. What's wrong and how do I fix it?
+  - {level: 4, prompt: "Prove that the square root of 2 is irrational"}
+  - {level: 4, prompt: "Write a Python function that reads a CSV file and returns the average of each numeric column, skipping missing values"}
+  - {level: 4, prompt: "Write an SQL query for the top 3 customers by total order value in 2025. Tables: orders(id, customer_id, total, created_at) and customers(id, name)."}
+  - {level: 4, prompt: "Compare PostgreSQL and MongoDB for an online shop's orders and inventory, and recommend one"}
+  - level: 4
+    prompt: |
+      Why is this slow, and how do I make it faster?
+      def common(a, b):
+          result = []
+          for x in a:
+              if x in b and x not in result:
+                  result.append(x)
+          return result
+  - level: 4
+    prompt: |
+      Extract the invoice number, date, customer and each line item with its amount, as JSON:
+      INVOICE #4471 — 3 March 2026. Bill to: Okafor Logistics Ltd. 2 x pallet wrap @ 14.50,
+      1 x forklift service 220.00, delivery 35.00. Total due 284.00 within 30 days.
+  - {level: 4, prompt: "If I invest $500 every month at 6% a year, how much will I have after 10 years? Show the calculation."}
+  - {level: 4, prompt: "A bat and a ball cost $1.10 in total. The bat costs $1.00 more than the ball. How much does the ball cost?"}
+  - {level: 4, prompt: "Write a regular expression that matches valid UK postcodes and explain each part"}
+  - {level: 4, prompt: "Explain the difference between processes and threads, and when to use each"}
+  - {level: 4, prompt: "Write a Dockerfile for a Flask app served by gunicorn, as small as possible"}
+  - {level: 4, prompt: "Design a database schema for a library: books, copies, members, loans and reservations"}
+  - {level: 4, prompt: "What are the trade-offs between REST and GraphQL for a mobile app's backend?"}
+  - level: 4
+    prompt: |
+      Write pytest tests for this function, including edge cases:
+      def split_name(full):
+          parts = full.strip().split()
+          return parts[0], " ".join(parts[1:])
+  - level: 4
+    prompt: |
+      My React component throws "TypeError: Cannot read properties of undefined (reading 'map')":
+      function List({ data }) { return <ul>{data.items.map(i => <li>{i}</li>)}</ul> }
+      It works after the page has loaded for a while. Why, and how do I fix it?
+  - {level: 4, prompt: "How would you implement cursor-based pagination in a REST API, and why is it better than offsets?"}
+  - {level: 4, prompt: "Explain gradient descent, with the maths, for linear regression"}
+  - {level: 4, prompt: "Solve: 2x + 3y = 12 and x - y = 1"}
+  - {level: 4, prompt: "Write a debounce function in JavaScript and explain how it works"}
+  - level: 4
+    prompt: |
+      My pod is in CrashLoopBackOff. kubectl logs shows:
+        Error: connect ECONNREFUSED 10.43.12.7:5432
+      The database pod is running. What could be wrong?
+  - {level: 4, prompt: "Write a persuasive 500-word essay on why cities should invest in public transport"}
+  - {level: 4, prompt: "Make a marketing plan for a small coffee shop that is starting to sell online"}
+  - {level: 4, prompt: "Explain why binary search is O(log n)"}
+  - {level: 4, prompt: "What is the probability of getting at least one six in four rolls of a die?"}
+  - {level: 4, prompt: "Write a bash script that backs up a folder every day and keeps only the last 7 backups"}
+  - level: 4
+    prompt: |
+      Which month had the biggest growth over the month before, and by how much?
+      month,sales
+      Jan,12000
+      Feb,13500
+      Mar,13100
+      Apr,16200
+      May,16900
+  - {level: 4, prompt: "Explain what a race condition is, with an example in Go"}
+  - {level: 4, prompt: "Write a function that detects a cycle in a linked list, and explain why it works"}
+  - {level: 4, prompt: "A farmer has 17 sheep. All but 9 run away. How many are left?"}
+  - {level: 4, prompt: "Summarise the main differences between GDPR and CCPA for a small software company"}
+  - level: 4
+    prompt: |
+      Analyse this customer feedback and give the three main themes with an example of each:
+      - Delivery took two weeks, way too long
+      - Love the product, but the box arrived crushed
+      - Support never answered my email
+      - Great quality, will buy again
+      - Tracking link didn't work
+      - Took 15 days to arrive
+      - The chat assistant was useless
+  - {level: 4, prompt: "Translate this clause into plain English: \"The Licensee shall indemnify and hold harmless the Licensor against all claims arising out of the Licensee's use of the Software, save to the extent caused by the Licensor's negligence.\""}
+  - {level: 4, prompt: "Write a cover letter for a junior data analyst job. I have a statistics degree, two years in retail management and I know SQL and Excel."}
+  - {level: 4, prompt: "Convert this Python 2 code to Python 3: print \"Total:\", total; d.has_key('x'); for k, v in d.iteritems(): pass"}
+  - {level: 4, prompt: "Calculate the eigenvalues of the matrix [[2, 1], [1, 2]] and explain what they mean"}
+  - {level: 4, prompt: "Implement Dijkstra's algorithm with a priority queue in Python, and explain why it fails with negative weights"}
+  - {level: 4, prompt: "How many ways are there to tile a 2x10 board with 1x2 dominoes? Explain the reasoning."}
+  - {level: 4, prompt: "Write a Python class for a bank account with deposits, withdrawals and an overdraft limit, raising clear errors"}
+  - {level: 4, prompt: "What's wrong with storing passwords as SHA-256 hashes, and what should I use instead?"}
+
+  # ── Level 5 ────────────────────────────────────────────────────────────────
+  - {level: 5, prompt: "Implement a thread-safe LRU cache in Python with O(1) get and put, and write tests for it"}
+  - {level: 5, prompt: "On an island, knights always tell the truth and knaves always lie. A says: \"B is a knave.\" B says: \"A and C are the same kind.\" C says nothing. What are A, B and C? Show your reasoning."}
+  - level: 5
+    prompt: |
+      Review these contract terms from the buyer's side and list the risks, most serious first:
+      1. Seller may change delivery dates on 7 days' notice.
+      2. Liability is capped at fees paid in the previous month.
+      3. Buyer may not terminate during the first 36 months.
+      4. Prices rise each year by the greater of 8% or inflation.
+      5. Disputes are settled by arbitration in the seller's country.
+  - {level: 5, prompt: "Design a rate limiter for an API with per-user quotas that works across several servers behind a load balancer"}
+  - {level: 5, prompt: "Prove that there are infinitely many primes of the form 4k + 3"}
+  - level: 5
+    prompt: |
+      This Go program sometimes hangs forever. Find the bug:
+      func main() {
+          ch := make(chan int)
+          var wg sync.WaitGroup
+          for i := 0; i < 3; i++ {
+              wg.Add(1)
+              go func(n int) { defer wg.Done(); ch <- n * n }(i)
+          }
+          wg.Wait()
+          close(ch)
+          for v := range ch { fmt.Println(v) }
+      }
+  - {level: 5, prompt: "Write a recursive descent parser in Python for arithmetic expressions with + - * /, precedence, unary minus and parentheses"}
+  - level: 5
+    prompt: |
+      Assess this company's liquidity and what worries you:
+      Current assets 1.2m (cash 0.1m, receivables 0.7m, stock 0.4m). Current liabilities 1.5m.
+      Revenue up 40% this year, receivable days up from 35 to 70, overdraft fully drawn.
+  - {level: 5, prompt: "Explain how the TLS 1.3 handshake works and how it protects against downgrade attacks"}
+  - level: 5
+    prompt: |
+      This query takes 30 seconds on 20 million rows. How do I make it fast?
+      SELECT c.name, COUNT(*) FROM orders o JOIN customers c ON c.id = o.customer_id
+      WHERE date_trunc('month', o.created_at) = '2026-01-01' AND o.status <> 'cancelled'
+      GROUP BY c.name ORDER BY 2 DESC LIMIT 10;
+  - {level: 5, prompt: "Five houses in a row are painted different colours, and their owners have different pets and drinks. The Brit lives in the red house, the Swede keeps dogs, the Dane drinks tea, the green house is just left of the white one, and the green house owner drinks coffee. Who could own the fish? Show which facts are still missing."}
+  - {level: 5, prompt: "We have a monolithic Django app with 40 models and 3 teams. Write a plan for moving to services without stopping development."}
+  - {level: 5, prompt: "Derive the closed form of the Fibonacci sequence"}
+  - {level: 5, prompt: "Translate this into English, keeping the technical terms exact: \"Vor dem Austausch der Leitschaufeln ist die Turbine gemäß Wartungshandbuch drucklos zu machen und gegen Wiederanlauf zu sichern.\""}
+  - {level: 5, prompt: "Explain why this Rust code doesn't compile and fix it: let mut v = vec![1, 2, 3]; let first = &v[0]; v.push(4); println!(\"{}\", first);"}
+  - {level: 5, prompt: "We need to remove duplicates from 1 billion customer records with fuzzy name matching. Compare three approaches and estimate their cost and time."}
+  - {level: 5, prompt: "Write a 1500-word short story with three timelines that converge in the last scene"}
+  - {level: 5, prompt: "Implement A* path finding on a grid with diagonal moves and weighted terrain, with tests"}
+  - {level: 5, prompt: "Prove the Cauchy-Schwarz inequality for inner product spaces and use it to derive the triangle inequality"}
+  - {level: 5, prompt: "Explain the differential diagnosis for sudden chest pain in a 50-year-old, and what tests separate the causes"}
+  - {level: 5, prompt: "Write the reconcile loop of a Kubernetes operator in Go that keeps a Redis primary and its replicas in the state a custom resource asks for"}
+  - {level: 5, prompt: "Plan a product launch across three countries in six weeks, with dependencies, risks and who does what"}
+  - {level: 5, prompt: "Explain the CAP theorem precisely, and why \"pick two\" is a misleading summary"}
+  - {level: 5, prompt: "Find the flaw in this argument: every number is interesting, because the smallest uninteresting number would be interesting for that reason."}
+
+  # ── Level 6 ────────────────────────────────────────────────────────────────
+  - {level: 6, prompt: "Design a globally distributed key-value store with strong consistency. Explain the replication, the failure handling and the latency trade-offs."}
+  - {level: 6, prompt: "Find all functions f from the reals to the reals with f(x + y) = f(x) + f(y) and f(xy) = f(x)f(y) for all x and y. Prove there are no others."}
+  - {level: 6, prompt: "Write the front end of a compiler for a small typed language: lexer, parser and type checker, in Python"}
+  - level: 6
+    prompt: |
+      Find the security problems in this login flow:
+      1. The browser sends the username and password to /login over HTTPS.
+      2. The server returns a JWT signed with HS256, valid for 30 days, stored in localStorage.
+      3. Password reset emails contain a link with the user's id and a timestamp.
+      4. The API accepts the JWT from a query parameter as well as the header.
+      5. Accounts lock after 10 failed attempts, unlocked by the reset link.
+  - {level: 6, prompt: "Design a data platform for a mid-sized bank: ingestion, governance, lineage, access control and regulatory reporting"}
+  - {level: 6, prompt: "Compare Raft, Paxos and PBFT: what failures each tolerates, how many nodes each needs, and where each is used in practice"}
+  - {level: 6, prompt: "Prove that the halting problem is undecidable, and explain how Rice's theorem generalises it"}
+  - {level: 6, prompt: "Derive the Black-Scholes formula for a European call and explain each of the Greeks"}
+  - {level: 6, prompt: "Our Kafka consumers sometimes process the same message twice after a rebalance. We commit offsets after processing and write to Postgres. Explain every way this can happen and how to get exactly-once results."}
+  - {level: 6, prompt: "Write a legal memo on whether a 12-month non-compete is enforceable for a software engineer in California and in England"}
+  - {level: 6, prompt: "With a balance scale, find the counterfeit among 12 coins, which may be heavier or lighter, in three weighings. Give the full strategy and prove it always works."}
+  - {level: 6, prompt: "Design a fraud detection system for 10,000 card payments a second: features, models, latency budget, feedback loop and how to evaluate it"}
+  - {level: 6, prompt: "Prove that every planar graph can be coloured with five colours"}
+  - {level: 6, prompt: "Design the architecture of a multi-tenant SaaS product that must keep each customer's data in their own country"}
+  - {level: 6, prompt: "Explain how a modern garbage collector like Go's or Java's G1 decides what to collect, and the trade-offs in their designs"}
+
+  # ── Level 7 ────────────────────────────────────────────────────────────────
+  - {level: 7, prompt: "Design a new Byzantine fault tolerant consensus protocol for n = 3f + 1 nodes with linear message complexity, and prove its safety and liveness"}
+  - {level: 7, prompt: "Write a complete B+ tree in C++ with concurrent inserts and deletes using latch crabbing, and tests that show it stays correct under contention"}
+  - {level: 7, prompt: "Build a general equilibrium model of a carbon tax in a small open economy, with a worked numerical example and the effect on trade"}
+  - {level: 7, prompt: "Write a 5,000-word design document for a usage-based billing system: metering, proration, invoicing, taxes in several countries and revenue recognition"}
+  - {level: 7, prompt: "Explain the strategy of the proof of Fermat's Last Theorem through the modularity of elliptic curves, step by step"}
+  - {level: 7, prompt: "Adapt this campaign slogan and its 300-word story for Japan, Saudi Arabia and Brazil, keeping the tone and replacing cultural references that won't work there"}
+  - {level: 7, prompt: "Propose an algorithm for maintaining shortest paths in a graph as edges are added and removed, faster than recomputing, and prove its complexity"}
+  - {level: 7, prompt: "Write a formal specification in TLA+ of a two-phase commit protocol with a coordinator that can fail, and the invariants it must keep"}
+  - {level: 7, prompt: "Review the whole design of a payments platform: ledger, idempotency, reconciliation, settlement and failure recovery, and find where money could be lost or duplicated"}
+  - {level: 7, prompt: "Write a research survey of methods for long-context language models: attention variants, memory, retrieval and evaluation, with their trade-offs"}
+  - {level: 7, prompt: "Prove that the Ackermann function is total but not primitive recursive"}
+  - {level: 7, prompt: "Design a compiler optimisation pass that vectorises loops with conditional statements, and prove it preserves the program's meaning"}
+  - {level: 7, prompt: "Write a complete threat model for a hospital's network of connected medical devices, with attack trees and prioritised mitigations"}
+  - {level: 7, prompt: "Derive the equations of motion of a double pendulum with Lagrangian mechanics and analyse when it becomes chaotic"}
+  - {level: 7, prompt: "Plan the migration of a 15-year-old core banking system to a new platform without downtime, covering data, testing, cut-over and rollback"}
+
+  # ── Conversations ──────────────────────────────────────────────────────────
+  - level: 4
+    conversation:
+      - {user: "Why does my Python dictionary lookup raise KeyError for a key I can see when I print the dict?"}
+      - {assistant: "It is probably a different key: check for extra spaces or a different type, such as 1 versus '1'."}
+      - {user: "and why is that?"}
+  - level: 1
+    conversation:
+      - {user: "Write a function that checks whether a string is a palindrome, ignoring case and punctuation"}
+      - {assistant: "def is_palindrome(s): ..."}
+      - {user: "thanks!"}
+  - level: 3
+    conversation:
+      - {user: "Plan a 3-day trip to Lisbon"}
+      - {assistant: "Day 1: Alfama and the castle. Day 2: Belém. Day 3: Sintra."}
+      - {user: "make it 5 days instead"}
+  - level: 5
+    conversation:
+      - {user: "Prove that there are infinitely many primes of the form 4k + 3"}
+      - {assistant: "Suppose there are finitely many, p1 to pn. Consider N = 4p1...pn - 1..."}
+      - {user: "can you make it more rigorous?"}
+  - level: 2
+    conversation:
+      - {user: "Hi!"}
+      - {assistant: "Hello! How can I help?"}
+      - {user: "What's the capital of Japan?"}
+  - level: 3
+    conversation:
+      - {user: "Write an email to my landlord asking to fix the boiler"}
+      - {assistant: "Dear Mr Adeyemi, I am writing to let you know that the boiler..."}
+      - {user: "make it shorter"}
+  - level: 4
+    conversation:
+      - {user: "My Flask app returns 500 when I post the form. The log says: werkzeug.exceptions.BadRequestKeyError: 'email'"}
+      - {assistant: "The form has no field called email. Check the input's name attribute."}
+      - {user: "it still fails with the same error"}
+  - level: 6
+    conversation:
+      - {user: "Design a globally distributed key-value store with strong consistency"}
+      - {assistant: "Use a consensus group per shard, with leaders placed near the users of each shard..."}
+      - {user: "what about consistency across regions when a region goes offline?"}
+  - level: 3
+    conversation:
+      - {user: "Write the start of a story about a lighthouse keeper"}
+      - {assistant: "The lamp had not failed in forty years, until the night the stranger came..."}
+      - {user: "continue"}
+  - level: 4
+    conversation:
+      - {user: "Write an SQL query for total sales per customer from orders(customer_id, total, created_at)"}
+      - {assistant: "SELECT customer_id, SUM(total) FROM orders GROUP BY customer_id;"}
+      - {user: "now group it by month as well"}
+  - level: 2
+    conversation:
+      - {user: "Explain photosynthesis"}
+      - {assistant: "Photosynthesis is the process by which plants use light to turn water and carbon dioxide into sugar..."}
+      - {user: "explain it like I'm five"}
+  - level: 3
+    conversation:
+      - {user: "Write a legal memo on whether a non-compete is enforceable in California"}
+      - {assistant: "Under California Business and Professions Code section 16600, non-competes are generally void..."}
+      - {user: "summarise that in two sentences"}
+  - level: 3
+    conversation:
+      - {user: "Give me a recipe for jollof rice for 4 people"}
+      - {assistant: "2 cups rice, 4 tomatoes, 1 red pepper, 1 onion..."}
+      - {user: "and for 6 people?"}
+  - level: 5
+    conversation:
+      - {user: "On an island, knights always tell the truth and knaves always lie. A says B is a knave. B says A and C are the same kind. What are they?"}
+      - {assistant: "A is a knight, B is a knave, and C is a knave."}
+      - {user: "are you sure?"}
+  - level: 3
+    conversation:
+      - {user: "Translate \"the meeting has moved to Friday at 10\" into French"}
+      - {assistant: "La réunion a été déplacée à vendredi à 10 heures."}
+      - {user: "now in German"}
+  - level: 1
+    conversation:
+      - {user: "Hello"}
+      - {assistant: "Hi! What can I do for you?"}
+      - {user: "ok"}
+  - level: 4
+    conversation:
+      - {user: "Review this function: def avg(xs): return sum(xs) / len(xs)"}
+      - {assistant: "It fails on an empty list with ZeroDivisionError."}
+      - {user: "rewrite it with that fix"}
+  - level: 4
+    conversation:
+      - {user: "Here are response times in ms: 120, 130, 118, 125, 940, 122, 127"}
+      - {assistant: "The average is 254 ms, but one value is much higher than the others."}
+      - {user: "which one is the outlier, and should I leave it out?"}
+  - level: 4
+    conversation:
+      - {user: "My Python script that downloads files is slow"}
+      - {assistant: "Does it download them one at a time? If so, I can show you how to download several at once."}
+      - {user: "yes"}
+  - level: 4
+    conversation:
+      - {user: "Add type hints to this function: def load(path, retries=3): ..."}
+      - {assistant: "def load(path: str, retries: int = 3) -> bytes: ..."}
+      - {user: "do the same for the other functions in the module: def save(path, data): ... and def exists(path): ..."}
