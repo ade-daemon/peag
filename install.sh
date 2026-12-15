@@ -470,15 +470,19 @@ enable_gpu() {
     return 1
   fi
   info "Setting up the GPU for Kubernetes..."
-  kubectl label nodes --all node-type=gpu --overwrite >/dev/null
-  apply k8s/gpu/nvidia-device-plugin.yaml
+  kubectl label nodes --all node-type=gpu --overwrite >/dev/null || return 1
+  apply k8s/gpu/nvidia-device-plugin.yaml || return 1
   local i
   for i in $(seq 100); do
     [ "$(schedulable_gpus)" -eq 0 ] || return 0
     sleep 3
   done
-  warn "Kubernetes still doesn't see the GPU after 5 minutes. The device plugin's last log lines:"
-  kubectl logs -n kube-system ds/nvidia-device-plugin-daemonset --tail=5 2>&1 | sed 's/^/  /' >&2 || true
+  warn "Kubernetes still doesn't see the GPU after 5 minutes. What NVIDIA's device plugin says:"
+  {
+    # A plugin that couldn't start has no log, only the reason it couldn't
+    kubectl get pods -n kube-system -l name=nvidia-device-plugin-ds -o jsonpath='{range .items[*].status.containerStatuses[*]}{.lastState.terminated.reason}: {.lastState.terminated.message}{"\n"}{end}'
+    kubectl logs -n kube-system ds/nvidia-device-plugin-daemonset --tail=5
+  } 2>&1 | grep -v '^: $' | sed 's/^/  /' >&2 || true
   return 1
 }
 

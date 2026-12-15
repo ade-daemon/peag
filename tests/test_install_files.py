@@ -181,6 +181,7 @@ def test_without_nvidias_runtime_the_gpu_isnt_set_up(enable_gpu):
 def test_a_gpu_kubernetes_never_sees_is_reported(enable_gpu):
     code, output = enable_gpu(NVIDIA_RUNTIME[0], gpus="")
     assert code == 1 and "still doesn't see the GPU" in output
+    assert "kubectl get pods -n kube-system -l name=nvidia-device-plugin-ds" in output   # why it didn't start
     assert "kubectl logs -n kube-system ds/nvidia-device-plugin-daemonset" in output
 
 
