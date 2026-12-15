@@ -10,11 +10,12 @@ Flow:
   4. We apply it to Kubernetes as an AgentConfig CRD
   5. We return the created agent's metadata to the caller
 
-The LLM used is whichever model the "smart" ModelConfig points at — it needs
-to follow instructions reliably.  If smart isn't warm yet PEAG spins it up
-the normal way.
+The LLM used is the lowest tier at BUILDER_LEVEL or above, or the tier that is
+running if that one has no room. The agent's tools come from words in the
+description, and its model from peag-auto's router each time it runs.
 """
 
+import asyncio
 import json
 import logging
 import re
@@ -23,7 +24,8 @@ from kubernetes import client, config as kube_config
 from kubernetes.client.rest import ApiException
 
 from model_client import model_client
-from scheduler import ensure_warm_or_running, _get_model_config
+from scheduler import ModelUnavailable, ensure_warm_or_running, list_model_configs, _get_model_config
+from tiers import ladder, tier_for
 
 logger = logging.getLogger(__name__)
 
@@ -36,7 +38,8 @@ ALLOWED_TOOLS = {
     "web_search", "file_reader", "code_runner",
     "rag", "slack", "email", "google_docs", "notion",
 }
-ALLOWED_MODELS = {"auto", "fast", "smart"}
+# The builder's own model: the lowest tier at this level or above (fast, on the installer's two)
+BUILDER_LEVEL = 2
 
 # ── System prompt sent to the LLM ─────────────────────────────────────────────
 
@@ -50,7 +53,6 @@ The JSON must follow this exact structure:
 {
   "name": "short human-readable name for the agent",
   "slug": "lowercase-hyphenated-identifier (used as the Kubernetes resource name, max 40 chars, no spaces)",
-  "model": "auto | fast | smart",
   "systemPrompt": "detailed system prompt for the agent",
   "schedule": "cron expression if the user wants scheduled runs, otherwise omit",
   "scheduledPrompt": "the prompt to run on schedule, if schedule is set",
@@ -65,10 +67,6 @@ The JSON must follow this exact structure:
 }
 
 Rules:
-- model must be one of: auto, fast, smart
-  - Use "fast" for simple retrieval or summary tasks
-  - Use "smart" for reasoning, code, or multi-step tasks
-  - Use "auto" when unclear
 - If the user mentions Slack, set outputChannel.type to "slack"
 - If the user mentions email, set outputChannel.type to "email"
 - If the user does not ask for output to Slack, email or a webhook, omit outputChannel
@@ -92,8 +90,11 @@ async def _call_llm(description: str) -> str:
     Call the smart model to parse the description into a JSON AgentConfig spec.
     Ensures the model is warm before calling.
     """
-    # Raises ModelUnavailable, a RuntimeError, if neither model can answer
-    config_name = await ensure_warm_or_running("fast")
+    # Raises ModelUnavailable, a RuntimeError, if no model can answer
+    tiers = await asyncio.to_thread(lambda: ladder(list_model_configs()))
+    if not tiers:
+        raise ModelUnavailable("PEAG has no models. Run the installer again to add them.")
+    config_name = await ensure_warm_or_running(tier_for(BUILDER_LEVEL, tiers).name)
 
     mc_spec = _get_model_config(config_name)
     actual_model = mc_spec.get("modelName", config_name) if mc_spec else config_name
@@ -229,11 +230,8 @@ def _validate_and_sanitize(spec: dict, description: str) -> tuple[str, dict]:
     slug = re.sub(r"[^a-z0-9-]", "-", spec["slug"].lower())
     slug = re.sub(r"-+", "-", slug).strip("-")[:40]
 
-    # Validate model
-    model = spec.get("model", "auto")
-    if model not in ALLOWED_MODELS:
-        model = "auto"
-
+    # peag-auto's router picks the model for each run, as words in the description pick the tools
+    model = "auto"
     tools = _tools_called_for(description)
 
     # Build clean spec
@@ -346,7 +344,7 @@ async def build_agent_from_description(description: str) -> dict:
         tools = _tools_called_for(description)
         clean_spec = {
             "name": description[:50],
-            "model": "fast",
+            "model": "auto",
             "systemPrompt": f"You are a helpful AI assistant. Your task: {description}. Be concise and accurate.",
             "tools": tools,
             "outputChannel": {"type": "none", "target": ""},

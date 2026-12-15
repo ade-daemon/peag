@@ -25,6 +25,9 @@ spec:
         - name: Backend
           type: string
           jsonPath: .spec.backend
+        - name: Level
+          type: integer
+          jsonPath: .spec.level
         - name: Hardware
           type: string
           jsonPath: .spec.hardware
@@ -61,6 +64,21 @@ spec:
                   type: string
                   enum: ["gpu", "cpu"]
                   description: "Target hardware class"
+
+                # ── Its place on the ladder of tiers ────────────────────────
+                level:
+                  type: integer
+                  minimum: 1
+                  description: >
+                    1 for the smallest models (about 0.5B parameters) up to 7 or more
+                    for the largest (about 70B). peag-auto sends a prompt to the lowest
+                    tier at the level it needs or above. Without one, fast is 2, smart 4
+                    and any other tier 3.
+
+                # ── Its own volume for the model's files ────────────────────
+                volume:
+                  type: string
+                  description: "PersistentVolumeClaim for the model's files (peag add-tier makes one per tier)"
 
                 # ── The container runtime that gives the pod the GPU ────────
                 runtimeClassName:

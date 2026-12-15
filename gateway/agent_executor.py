@@ -8,8 +8,9 @@ from datetime import datetime, timezone
 from kubernetes import client, config as kube_config
 from kubernetes.client.rest import ApiException
 from model_client import model_client
-from scheduler import ModelUnavailable, ensure_warm_or_running
-from task_intelligence import route
+from scheduler import ModelUnavailable, ensure_warm_or_running, list_model_configs
+from task_intelligence import level_for
+from tiers import TOOL_LEVEL, ladder, tier_for
 
 logger = logging.getLogger(__name__)
 
@@ -697,7 +698,7 @@ async def run_agent(
 
     The agent loop:
     1. Load AgentConfig
-    2. Pick model (auto/fast/smart)
+    2. Pick model (auto, or a tier's name)
     3. Ensure model is warm
     4. Build messages with system prompt + history + user message
     5. Call model
@@ -715,18 +716,24 @@ async def run_agent(
     agent_display_name = spec.get("name", agent_name)
 
     # ── Pick model ────────────────────────────────────────────────────────────────────────────
-    if model_preference == "auto":
-        task_type, config_name, complexity = route(user_message, is_agent=True)
-    elif model_preference == "fast":
-        config_name = "fast"
-    else:
-        config_name = "smart"
-    # The small models fast usually has hardly ever call a tool: qwen2.5:1.5b, the installer's
-    # choice, called none in 27 tries. Agents that need the model to call one run on smart.
-    # web_search doesn't: it runs before the model answers (below).
-    if set(tools) - {"web_search"} and config_name != "smart":
-        logger.info(f"Agent '{agent_name}' has tools ({', '.join(tools)}), so it runs on smart")
-        config_name = "smart"
+    try:
+        tiers = await asyncio.to_thread(lambda: ladder(list_model_configs()))
+    except ModelUnavailable as e:
+        return {"error": str(e)}
+    if not tiers:
+        return {"error": "PEAG has no models. Run the installer again to add them."}
+    tier = next((t for t in tiers if t.name == model_preference), None)
+    if not tier:
+        if model_preference != "auto":
+            logger.warning(f"Agent '{agent_name}' asks for model '{model_preference}', which isn't a tier — picking one")
+        tier = tier_for(level_for([{"role": "user", "content": user_message}], is_agent=True), tiers)
+    # The smallest models hardly ever call a tool: qwen2.5:1.5b, the installer's fast
+    # model, called none in 27 tries. Agents that need the model to call one get a
+    # model that does. web_search doesn't: it runs before the model answers (below).
+    if set(tools) - {"web_search"} and tier.level < TOOL_LEVEL:
+        tier = tier_for(TOOL_LEVEL, tiers)
+        logger.info(f"Agent '{agent_name}' has tools ({', '.join(tools)}), so it runs on {tier.name}")
+    config_name = tier.name
 
     # ── Ensure model is warm ──────────────────────────────────────────────────────────────────────────
     # The agent builder chose the model, not a person, so the running one may stand in

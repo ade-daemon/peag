@@ -18,7 +18,8 @@ from scheduler import (
     UNSCHEDULABLE_GRACE_SECONDS, ModelDoesntFit, ModelUnavailable, backend_model, check_startup,
     didnt_fit_recently, ensure_warm, find_model, list_model_configs, running_instead, spin_up, wait_until_warm, _get_model_config
 )
-from task_intelligence import extract_prompt, is_chat_housekeeping, route
+from task_intelligence import extract_prompt, is_chat_housekeeping, level_for
+from tiers import ladder, smallest_running, stand_in, tier_for
 
 logging.basicConfig(
     level=logging.INFO,
@@ -108,18 +109,20 @@ def _is_auto(name: str) -> bool:
 def _choose_model(name: str, messages: list) -> tuple[str, str] | None:
     """The ModelConfig for a requested model and the Ollama model it runs, or None."""
     if _is_auto(name):
-        prompt = extract_prompt(messages) or ""
-        if is_chat_housekeeping(prompt):
+        tiers = ladder(list_model_configs())
+        if not tiers:
+            return None
+        if is_chat_housekeeping(extract_prompt(messages) or ""):
             # Any model can do these, so don't start a second one just for them
-            running = [tier for tier in ("fast", "smart") if get_state(tier) == ModelState.WARM]
-            name = running[0] if running else "fast"
+            name = (smallest_running(tiers) or tiers[0]).name
             logger.info(f"{AUTO_MODEL}: chat housekeeping → {name}")
         else:
-            task_type, name, complexity = route(prompt, is_agent=False)
-            logger.info(f"{AUTO_MODEL}: task={task_type} complexity={complexity} → {name}")
+            level = level_for(messages)
+            name = tier_for(level, tiers).name
+            logger.info(f"{AUTO_MODEL}: level {level} → {name}")
             # Finding out again that it doesn't fit would take 10 seconds for every prompt
             if get_state(name) == ModelState.COLD and didnt_fit_recently(name):
-                other = running_instead(name)
+                other = stand_in(name, tiers)
                 if other:
                     logger.info(f"{AUTO_MODEL}: no room for {name} → {other}")
                     name = other
@@ -135,7 +138,7 @@ async def _answer(requested: str, found: tuple[str, str], send):
     try:
         return await send(*found)
     except ModelDoesntFit:
-        other = running_instead(found[0]) if _is_auto(requested) else None
+        other = await asyncio.to_thread(running_instead, found[0]) if _is_auto(requested) else None
         found_other = await asyncio.to_thread(find_model, other) if other else None
         if not found_other:
             raise
@@ -168,6 +171,18 @@ def _openai_model_ids() -> list[str]:
 
 def _openai_model(model_id: str) -> dict:
     return {"id": model_id, "object": "model", "created": 0, "owned_by": "peag"}
+
+
+@app.get("/v1/tiers")
+async def tiers_list():
+    """The model tiers, from the lowest level to the highest, and whether each is running."""
+    configs = await asyncio.to_thread(list_model_configs)
+    by_name = {mc["metadata"]["name"]: mc.get("spec", {}) for mc in configs}
+    return {"tiers": [
+        {"name": t.name, "level": t.level, "model": t.model,
+         "hardware": by_name[t.name].get("hardware", "cpu"), "state": get_state(t.name).value}
+        for t in ladder(configs)
+    ]}
 
 
 @app.get("/v1/models")

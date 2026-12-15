@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from kubernetes import client, config
 from kubernetes.client.rest import ApiException
 from state import ModelState, get_state, set_state
+from tiers import backend_model, ladder, stand_in
 
 logger = logging.getLogger(__name__)
 
@@ -74,11 +75,6 @@ def list_model_configs() -> list[dict]:
         raise ModelUnavailable("PEAG couldn't look up its models. Try again shortly.")
 
 
-def backend_model(mc: dict) -> str:
-    """The Ollama model a ModelConfig runs, e.g. "qwen2.5:1.5b"."""
-    return mc.get("spec", {}).get("modelName") or mc["metadata"]["name"]
-
-
 def find_model(name: str) -> tuple[str, str] | None:
     """
     Find a model by ModelConfig name ("fast") or by the model it runs ("qwen2.5:1.5b").
@@ -95,15 +91,18 @@ def find_model(name: str) -> tuple[str, str] | None:
     return None
 
 
-def _models_pvc(model_name: str, hardware: str) -> str:
+def _models_pvc(model_name: str, spec: dict) -> str:
     """
-    The volume a model's weights live on. Each tier has its own, whatever it runs
-    on; `peag download` (install.sh) makes the same choice. Any other ModelConfig
-    shares the volume of the tier that usually runs on the same hardware.
+    The volume a model's weights live on: the one its ModelConfig names (`peag add-tier`
+    gives each tier its own), else the installer's tiers' own. Any other ModelConfig
+    shares the volume of the installer's tier that usually runs on the same hardware.
+    `peag download` (install.sh) makes the same choice.
     """
+    if spec.get("volume"):
+        return spec["volume"]
     if model_name in ("fast", "smart"):
         return f"ollama-models-{model_name}"
-    return "ollama-models-smart" if hardware == "gpu" else "ollama-models-fast"
+    return "ollama-models-smart" if spec.get("hardware") == "gpu" else "ollama-models-fast"
 
 
 # Start the Ollama server, make sure it has the model ($0), then keep running.
@@ -122,7 +121,7 @@ wait
 def _build_deployment(model_name: str, spec: dict) -> client.V1Deployment:
     """Build a Kubernetes Deployment object for a model pod."""
     hardware = spec.get("hardware", "cpu")
-    pvc_name = _models_pvc(model_name, hardware)
+    pvc_name = _models_pvc(model_name, spec)
     backend  = spec.get("backend", "ollama")
     resources = spec.get("resources", {})
     model_id = spec.get("modelName", model_name)
@@ -505,26 +504,32 @@ async def wait_until_warm(model_name: str, timeout: int = 900) -> bool:
 
 
 def running_instead(tier: str) -> str | None:
-    """The other tier, if it is running or starting."""
-    other = "smart" if tier == "fast" else "fast"
-    return other if get_state(other) != ModelState.COLD else None
+    """
+    A tier that is running or starting and can answer instead of this one: the nearest
+    above it, or else the nearest below. Reads the ModelConfigs, so call it in a thread.
+    """
+    try:
+        return stand_in(tier, ladder(list_model_configs()))
+    except ModelUnavailable:
+        return None
 
 
 async def ensure_warm_or_running(tier: str) -> str:
     """
     For a model that PEAG picked itself: start it and wait for it, like ensure_warm().
-    If there is no room for it while the other tier is running, the other is used
+    If there is no room for it while another tier is running, that one is used
     instead. Returns the tier to use. Raises ModelUnavailable on failure.
     """
-    other = running_instead(tier)
-    if other and get_state(tier) == ModelState.COLD and didnt_fit_recently(tier):
-        logger.info(f"No room for {tier} → {other}")
-        tier = other
+    if get_state(tier) == ModelState.COLD and didnt_fit_recently(tier):
+        other = await asyncio.to_thread(running_instead, tier)
+        if other:
+            logger.info(f"No room for {tier} → {other}")
+            tier = other
     try:
         await ensure_warm(tier)
         return tier
     except ModelDoesntFit:
-        other = running_instead(tier)
+        other = await asyncio.to_thread(running_instead, tier)
         if not other:
             raise
         logger.info(f"No room for {tier} → {other}")

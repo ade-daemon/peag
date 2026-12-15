@@ -48,12 +48,10 @@ spec:
                 # ── Which model to use ────────────────────────────────────────
                 model:
                   type: string
-                  enum: ["auto", "fast", "smart"]
                   default: "auto"
                   description: >
-                    auto: task intelligence picks the model.
-                    fast: always use the fast model.
-                    smart: always use the smart model.
+                    auto: peag-auto's router picks the tier for each run.
+                    Or the name of a tier (a ModelConfig), such as fast or smart.
 
                 # ── The agent's personality and instructions ──────────────────
                 systemPrompt:
