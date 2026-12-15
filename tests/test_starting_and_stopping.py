@@ -492,3 +492,23 @@ def test_the_agent_builder_explains_if_no_model_can_answer(gateway, cluster):
     cluster.unschedulable = NO_MEMORY
     reply = gateway.post("/v1/agents/build", json={"description": "Summarise the news every day"})
     assert reply.status_code == 503 and "not enough free memory" in reply.json()["detail"]
+
+
+def test_the_agent_builder_cant_write_forever(cluster, models):
+    import agent_builder
+    asyncio.run(agent_builder._call_llm("Summarise the news every day"))
+    assert models.requests[-1][2]["max_tokens"] == 1000
+
+
+def test_an_agent_is_built_even_if_the_model_gets_stuck(gateway, cluster, models, monkeypatch):
+    import agent_builder
+    created = []
+    monkeypatch.setattr(agent_builder, "_apply_agent_config", lambda slug, spec: created.append(spec) or {})
+
+    async def stuck(server, body):
+        from conftest import chat_reply
+        return chat_reply(body, '{"name": "Word", "systemPrompt": "What does \u2019\u2019\u2019')
+    models.respond = stuck
+    reply = gateway.post("/v1/agents/build", json={"description": "Search the news every day"})
+    assert reply.status_code == 200 and created[0]["tools"] == ["web_search"]
+

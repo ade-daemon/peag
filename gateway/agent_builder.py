@@ -84,6 +84,9 @@ Rules:
 """
 
 
+BUILDER_REPLY_TOKENS = 1000
+
+
 # ── LLM call ──────────────────────────────────────────────────────────────────
 
 async def _call_llm(description: str) -> str:
@@ -106,6 +109,9 @@ async def _call_llm(description: str) -> str:
         ],
         "stream": False,
         "temperature": 0.1,  # low temperature for deterministic structured output
+        # The answer takes about 100. Small models can get stuck repeating themselves
+        # and write for half an hour; cut short, the reply goes to the fallback below.
+        "max_tokens": BUILDER_REPLY_TOKENS,
     }
 
     async with model_client(config_name) as http:
