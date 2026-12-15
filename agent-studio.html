@@ -1034,7 +1034,7 @@
             </div>
             <div class="form-group">
               <label class="form-label">Default Model</label>
-              <select id="ct-model">
+              <select id="ct-model" class="tier-menu">
                 <option value="auto">auto</option>
                 <option value="fast">fast</option>
                 <option value="smart">smart</option>
@@ -1253,6 +1253,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // Check if gateway is live; fall back to demo if not
   await detectGateway();
+  // Without a saved key this would ask for one before anything else; the pages that
+  // need the tiers load them too
+  if (DEMO_MODE || getApiKey()) await loadTiers();
 
   // Pre-populate agents count badge
   if (DEMO_MODE) {
@@ -1354,6 +1357,10 @@ async function demoApi(method, path, body) {
       response: `[Demo] Agent "${agent?.name || agentId}" completed successfully.\n\nThis is a simulated response. In production, the agent would:\n• Execute its configured tools (${(agent?.tools||[]).join(', ')})\n• Process the request using the ${agent?.model || 'auto'} model\n• Return structured output based on its system prompt\n\nDeploy PEAG on your infrastructure to run agents live.`
     };
   }
+  // List tiers
+  if (method === 'GET' && path === '/v1/tiers') {
+    return { tiers: TIERS };
+  }
   // List tools
   if (method === 'GET' && path === '/v1/tools') {
     return { tools: DEMO_TOOLS };
@@ -1379,10 +1386,49 @@ async function demoApi(method, path, body) {
   throw new Error('Unknown demo endpoint');
 }
 
+/* ── Model tiers ───────────────────────────────────────────────────────── */
+// The ladder of tiers, from the lowest level to the highest. Until /v1/tiers answers
+// (and in demo mode), the installer's two.
+let TIERS = [
+  { name: 'fast',  level: 2, model: 'qwen2.5:1.5b', hardware: 'cpu' },
+  { name: 'smart', level: 4, model: 'llama3.1:8b',  hardware: 'cpu' },
+];
+
+async function loadTiers() {
+  try {
+    const data = await api('GET', '/v1/tiers');
+    if (Array.isArray(data.tiers) && data.tiers.length) TIERS = data.tiers;
+  } catch (_) {}   // keep the defaults; the menus still work
+  document.querySelectorAll('select.tier-menu').forEach(menu => {
+    const chosen = menu.value;
+    menu.innerHTML = tierOptions(chosen);
+  });
+}
+
+function escapeHtml(text) {
+  return String(text).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+
+// auto, then each tier with its level and model; a name that isn't a tier any more is kept
+function tierOptions(selected) {
+  const option = (value, label) =>
+    `<option value="${escapeHtml(value)}" ${value === selected ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+  const options = [option('auto', 'auto — PEAG decides')];
+  TIERS.forEach(t => options.push(option(t.name, `${t.name} — level ${t.level}, ${t.model}`)));
+  if (selected && selected !== 'auto' && !TIERS.some(t => t.name === selected)) {
+    options.push(option(selected, `${selected} — no such tier`));
+  }
+  return options.join('');
+}
+
 /* ── Model colour ──────────────────────────────────────────────────────── */
+// auto amber; tiers by level: the lower half blue, the upper half purple
 function modelTag(model) {
-  const colors = { smart: 'tag-purple', fast: 'tag-blue', auto: 'tag-amber' };
-  return `<span class="tag ${colors[model] || 'tag-dim'}">${model}</span>`;
+  let color = 'tag-dim';
+  if (model === 'auto') color = 'tag-amber';
+  const index = TIERS.findIndex(t => t.name === model);
+  if (index >= 0) color = index < TIERS.length / 2 ? 'tag-blue' : 'tag-purple';
+  return `<span class="tag ${color}">${escapeHtml(model)}</span>`;
 }
 
 function toolTag(tool) {
@@ -1470,6 +1516,7 @@ function clearBuild() {
 ════════════════════════════════════════════════════════════════════════ */
 
 async function loadAgents() {
+  await loadTiers();
   const grid = document.getElementById('agents-grid');
   const loading = document.getElementById('agents-loading');
   loading.style.display = 'block';
@@ -1609,6 +1656,7 @@ const TOOL_ICONS = {
 };
 
 async function loadTools() {
+  await loadTiers();
   const board   = document.getElementById('tool-board');
   const loading = document.getElementById('tools-loading');
   loading.style.display = 'block';
@@ -1658,9 +1706,7 @@ function renderToolRow(tool) {
     <div class="tool-assign">
       <span class="tool-assign-label">Model →</span>
       <select id="sel-${tool.name}" onchange="markChanged('${tool.name}', this.value)">
-        <option value="auto"  ${tool.assigned_model === 'auto'  ? 'selected' : ''}>auto</option>
-        <option value="fast"  ${tool.assigned_model === 'fast'  ? 'selected' : ''}>fast</option>
-        <option value="smart" ${tool.assigned_model === 'smart' ? 'selected' : ''}>smart</option>
+        ${tierOptions(tool.assigned_model || 'auto')}
       </select>
       ${isCustom ? `<button class="btn btn-danger btn-sm" onclick="deleteCustomTool('${tool.name}')" style="padding:4px 8px; font-size:11px;">✕</button>` : ''}
     </div>
@@ -1785,7 +1831,7 @@ document.addEventListener('keydown', e => {
       </div>
       <div class="form-group">
         <label class="form-label">Model</label>
-        <select id="edit-agent-model">
+        <select id="edit-agent-model" class="tier-menu">
           <option value="auto">auto — PEAG decides</option>
           <option value="fast">fast — lightweight CPU model</option>
           <option value="smart">smart — powerful GPU model</option>
@@ -1830,7 +1876,7 @@ function openEditModal(agent) {
   document.getElementById('edit-agent-id').value = agent.id;
   document.getElementById('edit-modal-title').textContent = `EDIT · ${(agent.name || agent.id).toUpperCase()}`;
   document.getElementById('edit-agent-name').value = agent.name || '';
-  document.getElementById('edit-agent-model').value = agent.model || 'auto';
+  document.getElementById('edit-agent-model').innerHTML = tierOptions(agent.model || 'auto');
   document.getElementById('edit-agent-prompt').value = agent.systemPrompt || '';
   document.getElementById('edit-agent-schedule').value = agent.schedule || '';
   document.getElementById('edit-agent-tools').value = (agent.tools || []).join(', ');

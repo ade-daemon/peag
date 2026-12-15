@@ -39,11 +39,11 @@ KUBECTL = """#!/bin/bash
 [ -z "$KUBE_ERROR" ] || { echo "$KUBE_ERROR" >&2; exit 1; }
 case "$*" in
   "get modelconfigs "*) [ -z "$FAST$SMART" ] || printf "fast=%s\\nsmart=%s\\n" "$FAST" "$SMART";;
-  "get modelconfig fast "*) [ -z "$FAST" ] || echo "$FAST cpu";;
-  "get modelconfig smart "*) [ -z "$SMART" ] || echo "$SMART ${SMART_NOW:-cpu}";;
+  "get modelconfig fast "*) [ -z "$FAST" ] || echo "$FAST|cpu||${FAST_LEVEL-2}";;
+  "get modelconfig smart "*) [ -z "$SMART" ] || echo "$SMART|${SMART_NOW:-cpu|}|${SMART_LEVEL-4}";;
   "get runtimeclass nvidia") [ -n "$NVIDIA_RUNTIME" ];;
   "get nodes "*allocatable.nvidia*) echo "${GPUS:-}";;
-  "apply -f -") grep -E "modelName|hardware|runtimeClassName";;
+  "apply -f -") grep -E "modelName|level|hardware|runtimeClassName";;
   *) echo "kubectl $*" >&2;;  # install.sh hides the normal output of some
 esac"""
 
@@ -94,6 +94,32 @@ def test_an_update_keeps_the_models_and_their_settings(choose, options):
     assert "kubectl delete" not in output
 
 
+def test_a_new_install_puts_the_tiers_on_the_ladder(choose):
+    output = choose("", "")
+    assert "level: 2" in output and "level: 4" in output    # qwen2.5:1.5b and llama3.1:8b
+
+
+@pytest.mark.parametrize("fast, smart, levels", [
+    ("6", "", ["1", "4"]),                         # tinyllama
+    ("3", "7", ["3", "3"]),                        # llama3.2:3b for both
+    ("some-model:9b", "other:1b", ["2", "4"]),     # not in the catalogue: the tier's default
+])
+def test_each_model_gets_its_level(choose, fast, smart, levels):
+    assert re.findall(r"^  level: (\d+)$", choose(fast, smart), re.M) == levels
+
+
+def test_an_update_puts_tiers_from_before_levels_on_the_ladder_without_restarting_them(choose):
+    output = choose("", "", **IN_USE, FAST_LEVEL="", SMART_LEVEL="")
+    assert "modelconfig/fast is at level 2" in output and "modelconfig/smart is at level 4" in output
+    assert "kubectl patch modelconfig smart -n ai --type=merge -p {\"spec\":{\"level\":4}}" in output
+    assert "kubectl delete" not in output
+
+
+def test_an_update_keeps_a_level_that_was_changed(choose):
+    output = choose("", "", **IN_USE, SMART_LEVEL="5")
+    assert "modelconfig/smart unchanged" in output and "kubectl patch" not in output
+
+
 def test_an_update_says_what_is_in_use(choose):
     output = choose("", "", **IN_USE)
     assert "press Enter to keep my-model:1b" in output and "press Enter to keep mistral:7b" in output
@@ -125,12 +151,12 @@ def test_a_gpu_is_used_without_a_runtime_class_where_there_is_none(choose):
 
 
 def test_an_update_keeps_a_model_on_the_gpu(choose):
-    output = choose("", "", hardware="gpu", NVIDIA_RUNTIME="1", SMART_NOW="gpu nvidia", **IN_USE)
+    output = choose("", "", hardware="gpu", NVIDIA_RUNTIME="1", SMART_NOW="gpu|nvidia", **IN_USE)
     assert "modelconfig/smart unchanged" in output and "kubectl delete" not in output
 
 
 def test_a_gpu_that_kubernetes_cant_give_out_any_more_moves_the_model_to_the_cpu(choose):
-    output = choose("", "", SMART_NOW="gpu nvidia", **IN_USE)
+    output = choose("", "", SMART_NOW="gpu|nvidia", **IN_USE)
     assert "hardware: cpu" in output and "kubectl delete deployment peag-smart" in output
 
 
@@ -318,3 +344,106 @@ def test_peag_docs_removes_only_documents(peag, tmp_path, name):
     (tmp_path / "install.sh").write_text("keep me")
     code, output = peag("remove", name)
     assert code == 1 and "Not removed" in output and (tmp_path / "install.sh").exists()
+
+
+# ── Tiers from the peag command ──────────────────────────────────────────────
+
+# A cluster for `peag add-tier` and `remove-tier`: tiers are files in $STATE
+FAKE_CLUSTER = r"""#!/bin/bash
+echo "kubectl $*" >> "$STATE/log"
+case "$*" in
+  "get modelconfig "*" -n ai") [ -f "$STATE/$3.model" ];;
+  "get modelconfig "*"{.spec.modelName}") cat "$STATE/$3.model";;
+  "get modelconfig "*"{.spec.volume}") cat "$STATE/$3.volume" 2>/dev/null || true;;
+  "get modelconfig "*"{.spec.hardware}") echo cpu;;
+  "get modelconfigs "*) for f in "$STATE"/*.model; do [ -e "$f" ] && printf "%s " "$(basename "$f" .model)"; done;;
+  "get nodes "*) echo "${NODE_MEMORY:-64Gi}";;
+  "apply -f -")
+    manifest=$(cat); echo "$manifest" >> "$STATE/applied"
+    name=$(echo "$manifest" | awk '/^kind: ModelConfig/{m=1} m && /^  name:/{print $2; exit}')
+    [ -z "$name" ] || {
+      echo "$manifest" | awk '/modelName:/{gsub(/"/, "", $2); print $2}' > "$STATE/$name.model"
+      echo "$manifest" | awk '/^  volume:/{print $2}' > "$STATE/$name.volume"
+    };;
+  "get job "*"succeeded}") echo 1;;
+  "delete modelconfig "*) rm -f "$STATE/$3.model" "$STATE/$3.volume";;
+esac
+"""
+
+
+@pytest.fixture
+def tiers(tmp_path):
+    cli = (REPO / "install.sh").read_text().split("<< 'CLISCRIPT'\n")[1].split("\nCLISCRIPT")[0]
+    (tmp_path / "peag").write_text(cli)
+    (tmp_path / "kubectl").write_text(FAKE_CLUSTER)
+    (tmp_path / "kubectl").chmod(0o755)
+    state = tmp_path / "state"
+    state.mkdir()
+    for name, model in (("fast", "qwen2.5:1.5b"), ("smart", "llama3.1:8b")):
+        (state / f"{name}.model").write_text(model)
+
+    def run(*args, **env):
+        result = subprocess.run(["bash", tmp_path / "peag", *args], capture_output=True, text=True, env={
+            "PATH": f"{tmp_path}:/usr/bin:/bin", "HOME": str(tmp_path), "STATE": str(state), **env})
+        return result.returncode, result.stdout + result.stderr
+    run.state = state
+    return run
+
+
+def test_peag_add_tier_adds_a_tier_with_its_own_volume_and_downloads_its_model(tiers):
+    code, output = tiers("add-tier", "large", "qwen2.5:32b", "6")
+    assert code == 0, output
+    assert "Added the tier large: qwen2.5:32b at level 6." in output and "qwen2.5:32b downloaded" in output
+    applied = tiers.state.joinpath("applied").read_text()
+    tier, job = applied.split("kind: Job")
+    for line in ['name: ollama-models-large', 'storage: 40Gi', 'modelName: "qwen2.5:32b"', 'level: 6',
+                 'volume: ollama-models-large', 'memory: "21Gi"', 'memory: "42Gi"']:
+        assert line in tier, line
+    assert "claimName: ollama-models-large" in job     # downloaded where the gateway will look
+    assert "Warning" not in output
+
+
+def test_peag_add_tier_warns_when_the_model_wont_fit(tiers):
+    code, output = tiers("add-tier", "huge", "llama3.3:70b", "7", NODE_MEMORY="16Gi")
+    assert code == 0 and "needs about 44GB of memory, and this machine has 16GB" in output
+
+
+@pytest.mark.parametrize("args, says", [
+    (("large", "qwen2.5:32b"), "Usage: peag add-tier"),
+    (("Large", "qwen2.5:32b", "6"), "lowercase letters"),
+    (("peag-auto", "qwen2.5:32b", "6"), "is taken"),
+    (("large", "qwen2.5:32b", "six"), "whole number"),
+    (("large", "qwen2.5:32b", "0"), "whole number"),
+    (("fast", "qwen2.5:32b", "6"), "already a tier 'fast'"),
+])
+def test_peag_add_tier_refuses_what_it_cant_add(tiers, args, says):
+    code, output = tiers("add-tier", *args)
+    assert code == 1 and says in output
+    assert not tiers.state.joinpath("applied").exists()
+
+
+def test_peag_remove_tier_removes_the_tier_and_its_own_volume(tiers):
+    tiers("add-tier", "large", "qwen2.5:32b", "6")
+    code, output = tiers("remove-tier", "large")
+    assert (code, output) == (0, "Removed the tier large.\n")
+    log = tiers.state.joinpath("log").read_text()
+    for command in ["delete deployment peag-large", "delete service peag-large", "delete modelconfig large",
+                    "delete pvc ollama-models-large"]:
+        assert f"kubectl {command} -n ai" in log, command
+
+
+@pytest.mark.parametrize("name, says", [("fast", "installer's tiers"), ("smart", "installer's tiers"),
+                                        ("gone", "There is no tier 'gone'. The tiers: fast smart")])
+def test_peag_remove_tier_refuses_the_installers_tiers_and_unknown_ones(tiers, name, says):
+    code, output = tiers("remove-tier", name)
+    assert code == 1 and says in output
+    log = tiers.state / "log"
+    assert not log.exists() or "delete" not in log.read_text()
+
+
+def test_peag_set_model_and_download_work_for_any_tier(tiers):
+    tiers("add-tier", "large", "qwen2.5:32b", "6")
+    code, output = tiers("download", "large")
+    assert code == 0 and "Downloading qwen2.5:32b for the large tier" in output
+    code, output = tiers("download", "nope")
+    assert code == 1 and "There is no tier 'nope'" in output

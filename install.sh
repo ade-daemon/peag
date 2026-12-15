@@ -73,25 +73,30 @@ ask() {
 }
 
 # ── Model catalogue ──────────────────────────────────────────────────────────
-# Fields: ollama name | label | download size in GB | description
+# Fields: ollama name | label | download size in GB | level | description
+# The level is the model's place on the ladder of tiers, 1 (about 0.5B parameters) to 7
+# (about 70B): peag-auto sends a prompt to the lowest tier at the level it needs or above.
 FAST_OPTIONS=(
-  "qwen2.5:1.5b|Qwen2.5 1.5B|1.0|Quick and multilingual"
-  "gemma2:2b|Gemma2 2B|1.6|Google's compact model"
-  "llama3.2:3b|Llama 3.2 3B|2.0|Better answers, a little slower"
-  "phi3:mini|Phi-3 Mini 3.8B|2.2|Strong reasoning for its size"
-  "smollm2:1.7b|SmolLM2 1.7B|1.8|Tiny but capable"
-  "tinyllama|TinyLlama 1.1B|0.6|Fastest, basic Q&A only"
+  "qwen2.5:1.5b|Qwen2.5 1.5B|1.0|2|Quick and multilingual"
+  "gemma2:2b|Gemma2 2B|1.6|2|Google's compact model"
+  "llama3.2:3b|Llama 3.2 3B|2.0|3|Better answers, a little slower"
+  "phi3:mini|Phi-3 Mini 3.8B|2.2|3|Strong reasoning for its size"
+  "smollm2:1.7b|SmolLM2 1.7B|1.8|2|Tiny but capable"
+  "tinyllama|TinyLlama 1.1B|0.6|1|Fastest, basic Q&A only"
 )
 SMART_OPTIONS=(
-  "llama3.1:8b|Llama 3.1 8B|4.9|Best all-rounder"
-  "qwen2.5:7b|Qwen2.5 7B|4.7|Multilingual and code"
-  "mistral:7b|Mistral 7B|4.1|Reasoning and code"
-  "deepseek-r1:7b|DeepSeek-R1 7B|4.7|Step-by-step reasoning"
-  "qwen2.5-coder:7b|Qwen2.5-Coder 7B|4.7|Code specialist"
-  "gemma2:9b|Gemma2 9B|5.4|Google's larger model"
-  "llama3.2:3b|Llama 3.2 3B|2.0|Light: for CPU-only or 8GB machines"
-  "llama3.1:70b|Llama 3.1 70B|43|Near-frontier quality (48GB+ GPU)"
+  "llama3.1:8b|Llama 3.1 8B|4.9|4|Best all-rounder"
+  "qwen2.5:7b|Qwen2.5 7B|4.7|4|Multilingual and code"
+  "mistral:7b|Mistral 7B|4.1|4|Reasoning and code"
+  "deepseek-r1:7b|DeepSeek-R1 7B|4.7|4|Step-by-step reasoning"
+  "qwen2.5-coder:7b|Qwen2.5-Coder 7B|4.7|4|Code specialist"
+  "gemma2:9b|Gemma2 9B|5.4|4|Google's larger model"
+  "llama3.2:3b|Llama 3.2 3B|2.0|3|Light: for CPU-only or 8GB machines"
+  "llama3.1:70b|Llama 3.1 70B|43|7|Near-frontier quality (48GB+ GPU)"
 )
+# The level of a model that isn't in the catalogue, by tier
+DEFAULT_LEVEL_fast=2
+DEFAULT_LEVEL_smart=4
 FAST_DEFAULT=1                    # qwen2.5:1.5b
 SMART_DEFAULT=1                   # llama3.1:8b; check_requirements may lower it to 7
 
@@ -188,10 +193,10 @@ find_current_models() {
 choose_model() {
   local tier="$1" default="$2" current="$4"
   local -n options="$3"
-  local i=1 entry name label size desc reply enter="for the default"
+  local i=1 entry name label size level desc reply enter="for the default"
 
   for entry in "${options[@]}"; do
-    IFS='|' read -r name label size desc <<< "$entry"
+    IFS='|' read -r name label size level desc <<< "$entry"
     local star=""
     if [ -n "$current" ]; then
       [ "$name" = "$current" ] && star="  ★ in use"
@@ -215,7 +220,7 @@ choose_model() {
     fi
   fi
   if [[ "$reply" =~ ^[0-9]+$ ]]; then
-    IFS='|' read -r CHOSEN_MODEL label CHOSEN_SIZE desc <<< "${options[$((reply - 1))]}"
+    IFS='|' read -r CHOSEN_MODEL label CHOSEN_SIZE level desc <<< "${options[$((reply - 1))]}"
   else
     CHOSEN_MODEL="$reply"
     CHOSEN_SIZE="$(catalogue_size "$reply")"   # if unknown, resources fall back to the tier's defaults
@@ -282,12 +287,23 @@ check_model_memory() {
 
 # Look up a model's download size in a catalogue, if it is listed
 catalogue_size() {
-  local model="$1" entry name label size desc
+  local model="$1" entry name label size level desc
   for entry in "${FAST_OPTIONS[@]}" "${SMART_OPTIONS[@]}"; do
-    IFS='|' read -r name label size desc <<< "$entry"
+    IFS='|' read -r name label size level desc <<< "$entry"
     [ "$name" = "$model" ] && { echo "$size"; return; }
   done
   echo ""
+}
+
+# catalogue_level MODEL TIER → the model's level in the catalogue, else the tier's default
+catalogue_level() {
+  local model="$1" tier="$2" entry name label size level desc default
+  for entry in "${FAST_OPTIONS[@]}" "${SMART_OPTIONS[@]}"; do
+    IFS='|' read -r name label size level desc <<< "$entry"
+    [ "$name" = "$model" ] && { echo "$level"; return; }
+  done
+  default="DEFAULT_LEVEL_$tier"
+  echo "${!default}"
 }
 
 select_models() {
@@ -507,12 +523,19 @@ apply_modelconfig() {
     fi
   fi
 
-  local previous p_model p_hardware p_runtime
-  previous=$(kubectl get modelconfig "$tier" -n $NS -o jsonpath='{.spec.modelName} {.spec.hardware} {.spec.runtimeClassName}' 2>/dev/null || true)
-  read -r p_model p_hardware p_runtime <<< "$previous" || true
-  if [ "$p_model $p_hardware $p_runtime" = "$model $hardware $runtime" ]; then
-    # Its memory, idle time and so on may have been adjusted since
-    echo "modelconfig/$tier unchanged (exists)"
+  local level previous p_model p_hardware p_runtime p_level
+  level=$(catalogue_level "$model" "$tier")
+  previous=$(kubectl get modelconfig "$tier" -n $NS -o jsonpath='{.spec.modelName}|{.spec.hardware}|{.spec.runtimeClassName}|{.spec.level}' 2>/dev/null || true)
+  IFS='|' read -r p_model p_hardware p_runtime p_level <<< "$previous" || true
+  if [ "$p_model|$p_hardware|$p_runtime" = "$model|$hardware|$runtime" ]; then
+    # Its memory, idle time, level and so on may have been adjusted since. Tiers from
+    # before there were levels get one; the model keeps running.
+    if [ -z "$p_level" ]; then
+      kubectl patch modelconfig "$tier" -n $NS --type=merge -p "{\"spec\":{\"level\":$level}}" >/dev/null
+      echo "modelconfig/$tier is at level $level"
+    else
+      echo "modelconfig/$tier unchanged (exists)"
+    fi
     return 0
   fi
 
@@ -531,6 +554,7 @@ metadata:
     app: peag
 spec:
   modelName: "$model"
+  level: $level
   backend: ollama
   hardware: $hardware$runtime_line
   coldStartBehaviour: $behaviour
@@ -717,11 +741,104 @@ fi
 
 die() { echo "Error: $*" >&2; exit 1; }
 
+tier_names() {
+  kubectl get modelconfigs -n $NS --sort-by=.spec.level -o jsonpath='{range .items[*]}{.metadata.name} {end}'
+}
+
 tier_arg() {
-  case "$1" in
-    fast|smart) ;;
-    *) die "The tier must be 'fast' or 'smart'." ;;
+  [ -n "$1" ] && kubectl get modelconfig "$1" -n $NS >/dev/null 2>&1 \
+    || die "There is no tier '$1'. The tiers: $(tier_names)"
+}
+
+# Memory (GiB) and disk for a tier's model, by level: about what models of that size need
+LEVEL_MEMORY=(0 2 2 3 6 10 21 44)
+LEVEL_DISK=(0 10 10 10 15 20 40 80)
+
+add_tier() {
+  local name="$1" model="$2" level="$3" i mem disk largest
+  [ -n "$name" ] && [ -n "$model" ] && [ -n "$level" ] \
+    || die "Usage: peag add-tier <name> <ollama-model> <level>, e.g. peag add-tier large qwen2.5:32b 6"
+  [[ "$name" =~ ^[a-z]([a-z0-9-]{0,28}[a-z0-9])?$ ]] \
+    || die "A tier's name is lowercase letters, digits and hyphens, at most 30, starting with a letter."
+  [ "$name" != peag-auto ] && [ "$name" != auto ] || die "'$name' is taken: it is how PEAG picks a tier itself."
+  [[ "$level" =~ ^[1-9][0-9]?$ ]] || die "The level is a whole number: 1 for the smallest models, 7 for about 70B."
+  ! kubectl get modelconfig "$name" -n $NS >/dev/null 2>&1 \
+    || die "There is already a tier '$name'. To change its model: peag set-model $name <model>"
+  i=$(( level < 7 ? level : 7 ))
+  mem=${LEVEL_MEMORY[$i]}; disk=${LEVEL_DISK[$i]}
+
+  largest=$(kubectl get nodes -o jsonpath='{range .items[*]}{.status.allocatable.memory}{"\n"}{end}' | awk '
+    { gib = $1 / 1073741824 } /Ki$/ { gib = $1 / 1048576 } /Mi$/ { gib = $1 / 1024 } /Gi$/ { gib = $1 + 0 }
+    { if (gib > max) max = gib } END { printf "%d", max }')
+  if [ "${largest:-0}" -gt 0 ] && [ "$mem" -gt "$largest" ]; then
+    echo "Warning: a level-$level model needs about ${mem}GB of memory, and this machine has ${largest}GB for PEAG." >&2
+    echo "  It won't start here. Remove it with: peag remove-tier $name" >&2
+  fi
+
+  kubectl apply -f - >/dev/null <<TIER
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ollama-models-$name
+  namespace: $NS
+  labels:
+    app: peag
+    tier: storage
+    model: $name
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: ${disk}Gi
+---
+apiVersion: peag.io/v1alpha1
+kind: ModelConfig
+metadata:
+  name: $name
+  namespace: $NS
+  labels:
+    app: peag
+spec:
+  modelName: "$model"
+  level: $level
+  backend: ollama
+  hardware: cpu
+  volume: ollama-models-$name
+  coldStartBehaviour: sse
+  idleTTLSeconds: 300
+  resources:
+    requests:
+      cpu: "1"
+      memory: "${mem}Gi"
+    limits:
+      cpu: "4"
+      memory: "$((mem * 2))Gi"
+  maxConcurrentRequests: 3
+  maxReplicas: 1
+TIER
+  echo "Added the tier $name: $model at level $level."
+  download "$name" || { echo "Retry the download with: peag download $name" >&2; return 1; }
+  echo "peag-auto now sends prompts that need level $level to $name, unless a lower tier is at that level."
+  echo "Its memory and CPU limits: kubectl edit modelconfig $name -n $NS"
+}
+
+remove_tier() {
+  local name="$1" volume
+  [ -n "$name" ] || die "Usage: peag remove-tier <name>"
+  case "$name" in
+    fast|smart) die "fast and smart are the installer's tiers. To change their model: peag set-model $name <model>" ;;
   esac
+  tier_arg "$name"
+  volume=$(kubectl get modelconfig "$name" -n $NS -o jsonpath='{.spec.volume}')
+  kubectl delete deployment "peag-$name" -n $NS --ignore-not-found >/dev/null
+  kubectl delete service "peag-$name" -n $NS --ignore-not-found >/dev/null
+  kubectl delete modelconfig "$name" -n $NS >/dev/null
+  # Only its own volume, which holds its model and nothing else
+  if [ "$volume" = "ollama-models-$name" ]; then
+    kubectl delete pvc "$volume" -n $NS --ignore-not-found >/dev/null
+  fi
+  echo "Removed the tier $name."
 }
 
 # A dual-stack node lists an IPv4 and an IPv6 address: prefer IPv4, bracket IPv6 for URLs
@@ -804,7 +921,17 @@ download() {
   model=$(kubectl get modelconfig "$tier" -n $NS -o jsonpath='{.spec.modelName}') \
     || die "No ModelConfig '$tier'."
   # Same choice of volume as the gateway makes for the model pod (scheduler.py)
-  pvc="ollama-models-$tier"
+  pvc=$(kubectl get modelconfig "$tier" -n $NS -o jsonpath='{.spec.volume}')
+  if [ -z "$pvc" ]; then
+    case "$tier" in
+      fast|smart) pvc="ollama-models-$tier" ;;
+      *) if [ "$(kubectl get modelconfig "$tier" -n $NS -o jsonpath='{.spec.hardware}')" = gpu ]; then
+           pvc=ollama-models-smart
+         else
+           pvc=ollama-models-fast
+         fi ;;
+    esac
+  fi
   job="peag-download-$tier"
 
   echo "Downloading $model for the $tier tier..."
@@ -881,12 +1008,18 @@ case "$1" in
     echo ""
     kubectl get modelconfigs -n $NS
     ;;
-  models)
-    kubectl get modelconfigs -n $NS \
-      -o custom-columns='TIER:.metadata.name,MODEL:.spec.modelName,HARDWARE:.spec.hardware,MEMORY:.spec.resources.limits.memory'
+  models|tiers)
+    kubectl get modelconfigs -n $NS --sort-by=.spec.level \
+      -o custom-columns='TIER:.metadata.name,LEVEL:.spec.level,MODEL:.spec.modelName,HARDWARE:.spec.hardware,MEMORY:.spec.resources.limits.memory'
+    ;;
+  add-tier)
+    add_tier "$2" "$3" "$4"
+    ;;
+  remove-tier)
+    remove_tier "$2"
     ;;
   set-model)
-    [ -n "$2" ] && [ -n "$3" ] || die "Usage: peag set-model <fast|smart> <ollama-model>"
+    [ -n "$2" ] && [ -n "$3" ] || die "Usage: peag set-model <tier> <ollama-model>"
     tier_arg "$2"
     kubectl patch modelconfig "$2" -n $NS --type=merge -p "{\"spec\":{\"modelName\":\"$3\"}}" >/dev/null
     # The running pod serves the old model; the gateway starts a new one on the next request
@@ -895,7 +1028,7 @@ case "$1" in
     echo "The $2 tier now uses $3. Its memory limits are unchanged: kubectl edit modelconfig $2 -n $NS"
     ;;
   download)
-    [ -n "$2" ] || die "Usage: peag download <fast|smart>"
+    [ -n "$2" ] || die "Usage: peag download <tier>"
     tier_arg "$2"
     download "$2"
     ;;
@@ -928,9 +1061,11 @@ case "$1" in
     echo ""
     echo "Commands:"
     echo "  peag status                           Show running services and model tiers"
-    echo "  peag models                           Show which model each tier uses"
-    echo "  peag set-model <fast|smart> <model>   Switch a tier to another Ollama model"
-    echo "  peag download <fast|smart>            Re-download a tier's model"
+    echo "  peag models                           Show the tiers, by level, and the model each uses"
+    echo "  peag add-tier <name> <model> <level>  Add a tier, e.g. peag add-tier large qwen2.5:32b 6"
+    echo "  peag remove-tier <name>               Remove a tier and its downloaded model"
+    echo "  peag set-model <tier> <model>         Switch a tier to another Ollama model"
+    echo "  peag download <tier>                  Re-download a tier's model"
     echo "  peag docs                             List the documents agents can read"
     echo "  peag docs add <file>...               Add documents (txt, md, csv, pdf, json, yaml, html)"
     echo "  peag docs remove <name>...            Remove documents"

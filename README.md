@@ -96,20 +96,34 @@ Run from a checkout (`sudo ./install.sh`), the installer uses the local manifest
 
 ## Models
 
-PEAG runs two model tiers. Task intelligence sends simple requests to **fast** and
-harder ones (and agents) to **smart**. Each tier starts when a request needs it
-and scales to zero when idle.
+PEAG runs its models as a ladder of tiers. Each tier has a **level**, from 1 for the
+smallest models (about 0.5B parameters) to 7 for the largest (about 70B). `peag-auto`
+works out the level a request needs and sends it to the lowest tier at that level or
+above, so small requests get a small, quick model. Each tier starts when a request
+needs it and scales to zero when idle.
+
+The installer sets up two tiers:
 
 | Tier | Default | Other choices in the installer |
 |------|---------|--------------------------------|
-| fast | Qwen2.5 1.5B | Gemma2 2B, Llama 3.2 3B, Phi-3 Mini, SmolLM2, TinyLlama |
-| smart | Llama 3.1 8B (Llama 3.2 3B on CPU-only machines under 16GB) | Qwen2.5 7B, Mistral 7B, DeepSeek-R1 7B, Qwen2.5-Coder 7B, Gemma2 9B, Llama 3.1 70B |
+| fast | Qwen2.5 1.5B (level 2) | Gemma2 2B, Llama 3.2 3B, Phi-3 Mini, SmolLM2, TinyLlama |
+| smart | Llama 3.1 8B (level 4; Llama 3.2 3B, level 3, on CPU-only machines under 16GB) | Qwen2.5 7B, Mistral 7B, DeepSeek-R1 7B, Qwen2.5-Coder 7B, Gemma2 9B, Llama 3.1 70B |
 
-Any model from the [Ollama library](https://ollama.com/library) works. Switch anytime:
+Add more, as many as the machine has memory and disk for. Any model from the
+[Ollama library](https://ollama.com/library) works:
 
 ```bash
-peag set-model smart mistral:7b
+peag add-tier tiny qwen2.5:0.5b 1     # greetings, yes/no, reformatting
+peag add-tier medium qwen2.5:14b 5    # harder code, puzzles, expert review
+peag add-tier large qwen2.5:32b 6     # system design, olympiad maths
+peag set-model smart mistral:7b       # switch a tier to another model
+peag remove-tier tiny
 ```
+
+When a tier hasn't the memory to start, the nearest tier that is running answers
+instead: the nearest above it, or else the nearest below.
+`tests/routing_cases.yaml` describes what each level is trusted with, and scores how
+well `peag-auto` chooses.
 
 ---
 
@@ -257,8 +271,8 @@ For the model, use any of these (`GET /v1/models` lists them):
 
 | Model | What answers |
 |-------|--------------|
-| `peag-auto` | PEAG picks the fast or the smart model to suit the request. If there isn't enough memory to start it while the other is running, the other answers |
-| `fast`, `smart` | That tier, whichever model it runs at the moment |
+| `peag-auto` | PEAG picks the lowest tier that can answer the request well. If that one hasn't the memory to start, the nearest running tier answers |
+| A tier's name, e.g. `fast` or `smart` | That tier, whichever model it runs at the moment |
 | A model's own name, e.g. `qwen2.5:1.5b` | The tier that runs that model |
 
 **Cursor:**
@@ -298,7 +312,9 @@ response = client.chat.completions.create(
 
 ```bash
 peag status                         # Show running services and model tiers
-peag models                         # Show which model each tier uses
+peag models                         # Show the tiers by level, and the model each uses
+peag add-tier large qwen2.5:32b 6   # Add a tier: name, model, level (downloads it)
+peag remove-tier large              # Remove a tier and its downloaded model
 peag set-model smart mistral:7b     # Switch a tier to another model (downloads it)
 peag download fast                  # Re-download a tier's model
 peag key                            # Print the admin API key
@@ -315,6 +331,7 @@ peag stop                           # Stop PEAG
 |--------|----------|-------------|
 | GET | `/health` | Health check |
 | GET | `/v1/models` | List available models (OpenAI format) |
+| GET | `/v1/tiers` | List the model tiers by level, with each one's model, hardware and state |
 | GET | `/api/tags` | List available models (Ollama format) |
 | GET | `/api/version` | Ollama-compatible version info |
 | POST | `/v1/chat/completions` | OpenAI-compatible chat |
