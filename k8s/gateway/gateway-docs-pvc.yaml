@@ -1,0 +1,16 @@
+# Documents that agents can read with the file_reader and rag tools, at /data/docs in
+# the gateway. Add and remove them with `peag docs`.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: peag-docs
+  namespace: ai
+  labels:
+    app: peag
+    tier: storage
+spec:
+  accessModes:
+    - ReadWriteOnce
+  resources:
+    requests:
+      storage: 5Gi

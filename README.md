@@ -163,11 +163,23 @@ PEAG includes a full agent framework. Agents can:
 
 - Search the web (no API key required; needs an internet connection)
 - Execute Python code in an isolated sandbox pod (no secrets, no network, non-root, 10s limit)
-- Read files (txt, md, csv, pdf, json) from the gateway's documents folder, `/data/docs`, and pages on the internet. Nothing else: not the gateway's own files, and not addresses on your network. The installer doesn't create this folder yet
+- Read your documents (txt, md, csv, pdf, json, yaml, html) and pages on the internet. Nothing else: not the gateway's own files, and not addresses on your network
 - Send Slack messages
 - Send emails
 - POST to webhooks
 - Run on a cron schedule automatically
+
+### Documents for agents
+
+Agents with the `file_reader` or `rag` tool read the documents you add, and are told which there are:
+
+```bash
+peag docs add handbook.pdf prices.csv   # add or replace
+peag docs                               # list them
+peag docs remove prices.csv
+```
+
+They're kept in the `peag-docs` volume (5Gi), at `/data/docs` in the gateway.
 
 ### Create an agent
 

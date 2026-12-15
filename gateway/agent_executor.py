@@ -163,11 +163,33 @@ def _docs_path(path: str) -> str:
     """The file, if it is inside the documents folder. Raises PermissionError if not."""
     docs = os.path.realpath(DOCS_DIR)
     if not os.path.isdir(docs):
-        raise PermissionError(f"Agents can only read files in {DOCS_DIR}, and this gateway has no such folder.")
+        raise PermissionError(f"Agents can only read files in {DOCS_DIR}, and this gateway has no such folder. "
+                              "Installs from install.sh have one: run it again to add it.")
     full = os.path.realpath(os.path.join(docs, path))   # follows links and "..", like opening it would
     if os.path.commonpath([full, docs]) != docs:
         raise PermissionError(f"Agents can only read files in {DOCS_DIR}: {path} is outside it.")
     return full
+
+
+MAX_LISTED_DOCS = 50
+
+
+def _documents() -> list[str]:
+    """The documents agents can read, as paths inside the folder. Hidden files left out."""
+    found = []
+    for root, dirs, files in os.walk(DOCS_DIR):
+        dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "lost+found")
+        found += [os.path.relpath(os.path.join(root, f), DOCS_DIR) for f in sorted(files) if not f.startswith(".")]
+    return found
+
+
+def _documents_note() -> str:
+    """What an agent with the file tools is told about the folder, which it can't list itself."""
+    names = _documents()
+    if not names:
+        return "Your documents folder is empty."
+    more = f" and {len(names) - MAX_LISTED_DOCS} more" if len(names) > MAX_LISTED_DOCS else ""
+    return f"The documents you can read: {', '.join(names[:MAX_LISTED_DOCS])}{more}."
 
 
 def _check_public_url(url: str) -> None:
@@ -227,8 +249,8 @@ async def _tool_file_reader(path: str) -> str:
             path = _docs_path(path)
         except PermissionError as e:
             return f"File read failed: {e}"
-        if not os.path.exists(path):
-            return f"File not found: {path}"
+        if not os.path.isfile(path):
+            return f"There is no document {os.path.relpath(path, os.path.realpath(DOCS_DIR))}. {_documents_note()}"
 
         ext = os.path.splitext(path)[1].lower()
 
@@ -723,7 +745,10 @@ async def run_agent(
 
     # ── Build messages ────────────────────────────────────────────────────────────────────────────────────
     today = datetime.now(timezone.utc).strftime("%A %d %B %Y")
-    messages = [{"role": "system", "content": f"{system_prompt}\n\nToday is {today}."}]
+    system = f"{system_prompt}\n\nToday is {today}."
+    if {"file_reader", "rag"} & set(tools):
+        system += " " + _documents_note()
+    messages = [{"role": "system", "content": system}]
     if conversation_history:
         messages.extend(conversation_history[-10:])
     messages.append({"role": "user", "content": user_message})

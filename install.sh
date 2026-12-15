@@ -517,11 +517,13 @@ install_peag() {
 
   # Storage for downloaded models and Open WebUI's data. PVC specs can't change
   # after creation, so existing ones are left alone.
-  for pvc in ollama-models-fast ollama-models-smart open-webui-data; do
+  for pvc in ollama-models-fast ollama-models-smart open-webui-data peag-docs; do
     if kubectl get pvc "$pvc" -n $NS >/dev/null 2>&1; then
       echo "persistentvolumeclaim/$pvc unchanged (exists)"
     elif [ "$pvc" = open-webui-data ]; then
       apply k8s/open-webui/open-webui-pvc.yaml
+    elif [ "$pvc" = peag-docs ]; then
+      apply k8s/gateway/gateway-docs-pvc.yaml
     else
       kubectl apply -f "$(src k8s/base/ollama-model-pvcs.yaml)" -l "model=${pvc#ollama-models-}"
     fi
@@ -646,6 +648,71 @@ node_ip() {
   echo "$ip"
 }
 
+# Documents agents can read: in the peag-docs volume, at /data/docs in the gateway
+DOCS=/data/docs
+DOC_TYPES="txt md csv pdf json yaml yml html py js"
+
+in_gateway() { kubectl exec -i -n $NS deploy/peag-gateway -- "$@"; }
+
+docs() {
+  local sub="${1:-list}" name failed=0
+  [ $# -eq 0 ] || shift
+  case "$sub" in
+    list)
+      in_gateway python -c '
+import os, sys
+docs = sys.argv[1]
+found = []
+for root, dirs, files in os.walk(docs):
+    dirs[:] = sorted(d for d in dirs if not d.startswith(".") and d != "lost+found")
+    for f in sorted(files):
+        if not f.startswith("."):
+            path = os.path.join(root, f)
+            found.append((os.path.relpath(path, docs), os.path.getsize(path)))
+if not found:
+    print("No documents yet. Add some with: peag docs add <file>...")
+for name, size in found:
+    print(f"{size / 1e6:8.1f} MB  {name}" if size >= 100_000 else f"{size / 1e3:8.1f} KB  {name}")
+' "$DOCS"
+      ;;
+    add)
+      [ $# -gt 0 ] || die "Usage: peag docs add <file>..."
+      for file in "$@"; do
+        name=$(basename "$file")
+        if [ ! -f "$file" ]; then
+          echo "Not added: $file is not a file." >&2; failed=1; continue
+        fi
+        case " $DOC_TYPES " in
+          *" $(echo "${name##*.}" | tr A-Z a-z) "*) ;;
+          *) echo "Not added: agents can't read $name. They read: $DOC_TYPES" >&2; failed=1; continue ;;
+        esac
+        case "$name" in
+          .*) echo "Not added: $name starts with a dot, and agents don't see those." >&2; failed=1; continue ;;
+        esac
+        # Written whole or not at all, so an agent never reads half a file
+        in_gateway sh -c 'cat > "$1.part" && mv "$1.part" "$1"' sh "$DOCS/$name" < "$file"
+        echo "Added $name"
+      done
+      return $failed
+      ;;
+    remove)
+      [ $# -gt 0 ] || die "Usage: peag docs remove <name>..."
+      for name in "$@"; do
+        case "$name" in
+          ""|*/*|.*) echo "Not removed: give the name 'peag docs' shows, like report.pdf" >&2; failed=1; continue ;;
+        esac
+        if in_gateway sh -c '[ -f "$1" ] && rm -f -- "$1"' sh "$DOCS/$name"; then
+          echo "Removed $name"
+        else
+          echo "Not removed: there is no document $name. See: peag docs" >&2; failed=1
+        fi
+      done
+      return $failed
+      ;;
+    *) die "Usage: peag docs [add <file>... | remove <name>...]" ;;
+  esac
+}
+
 # Download a tier's model into its volume, so the first request doesn't wait for it
 download() {
   local tier="$1" model pvc job
@@ -751,6 +818,10 @@ case "$1" in
     kubectl get secret peag-auth -n $NS -o jsonpath='{.data.api-keys}' | base64 -d | cut -d, -f1
     echo ""
     ;;
+  docs)
+    shift
+    docs "$@"
+    ;;
   urls)
     IP=$(node_ip)
     echo "Open WebUI:    http://$IP:30000"
@@ -775,6 +846,9 @@ case "$1" in
     echo "  peag models                           Show which model each tier uses"
     echo "  peag set-model <fast|smart> <model>   Switch a tier to another Ollama model"
     echo "  peag download <fast|smart>            Re-download a tier's model"
+    echo "  peag docs                             List the documents agents can read"
+    echo "  peag docs add <file>...               Add documents (txt, md, csv, pdf, json, yaml, html)"
+    echo "  peag docs remove <name>...            Remove documents"
     echo "  peag key                              Print the admin API key"
     echo "  peag urls                             Print the web addresses"
     echo "  peag start | stop                     Start or stop PEAG (k3s installs)"

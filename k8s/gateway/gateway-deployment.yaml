@@ -20,6 +20,8 @@ spec:
         env: local
     spec:
       serviceAccountName: peag-gateway
+      securityContext:
+        fsGroup: 1000             # the gateway's user can write to the documents volume
       # Look up full names (ollama.ai.svc.cluster.local) as they are first. By default
       # the network's own search domains are tried before that, and if its DNS server
       # doesn't answer, that takes 5 seconds each time.
@@ -51,6 +53,10 @@ spec:
                 secretKeyRef:
                   name: peag-auth
                   key: api-keys
+          volumeMounts:
+            # Documents agents can read; added with `peag docs add`
+            - name: docs
+              mountPath: /data/docs
           resources:
             requests:
               cpu: "100m"
@@ -70,3 +76,7 @@ spec:
               port: 8000
             initialDelaySeconds: 10
             periodSeconds: 10
+      volumes:
+        - name: docs
+          persistentVolumeClaim:
+            claimName: peag-docs

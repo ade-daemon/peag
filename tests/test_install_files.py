@@ -168,3 +168,75 @@ def test_it_happens_only_once(update):
 def test_an_unreadable_database_doesnt_stop_open_webui(update, tmp_path):
     (tmp_path / "webui.db").write_text("not a database " * 100)
     update()
+
+
+# ── Documents for agents ─────────────────────────────────────────────────────
+
+def test_the_gateway_mounts_the_documents_volume_the_installer_creates():
+    gateway = yaml.safe_load((REPO / "k8s/gateway/gateway-deployment.yaml").read_text())["spec"]["template"]["spec"]
+    volume = yaml.safe_load((REPO / "k8s/gateway/gateway-docs-pvc.yaml").read_text())
+    assert gateway["volumes"] == [{"name": "docs", "persistentVolumeClaim": {"claimName": volume["metadata"]["name"]}}]
+    assert gateway["containers"][0]["volumeMounts"] == [{"name": "docs", "mountPath": "/data/docs"}]
+    installer = (REPO / "install.sh").read_text()
+    assert re.search(r"for pvc in [^;]*\bpeag-docs\b", installer)    # also added to existing installs
+    assert "apply k8s/gateway/gateway-docs-pvc.yaml" in installer
+
+
+# Runs what `peag docs` asks the gateway to run, with /data/docs in a folder here
+FAKE_GATEWAY = """#!/bin/bash
+[ "$1 $2 $3 $4 $5" = "exec -i -n ai deploy/peag-gateway" ] && [ "$6" = "--" ] || { echo "kubectl $*" >&2; exit 2; }
+shift 6
+args=()
+inside=/data/docs
+for a in "$@"; do args+=("${a//"$inside"/$TEST_DOCS}"); done
+"${args[@]}"
+"""
+
+
+@pytest.fixture
+def peag(tmp_path):
+    cli = (REPO / "install.sh").read_text().split("<< 'CLISCRIPT'\n")[1].split("\nCLISCRIPT")[0]
+    (tmp_path / "peag").write_text(cli)
+    (tmp_path / "kubectl").write_text(FAKE_GATEWAY)
+    (tmp_path / "kubectl").chmod(0o755)
+    (tmp_path / "docs").mkdir()
+
+    def run(*args):
+        result = subprocess.run(["bash", tmp_path / "peag", "docs", *args], capture_output=True, text=True,
+                                cwd=tmp_path, env={"PATH": f"{tmp_path}:/usr/bin:/bin", "HOME": str(tmp_path),
+                                                   "TEST_DOCS": str(tmp_path / "docs")})
+        return result.returncode, result.stdout + result.stderr
+    # The gateway has python; this machine's may be called python3
+    (tmp_path / "python").symlink_to(sys.executable)
+    return run
+
+
+def test_peag_docs_adds_lists_and_removes(peag, tmp_path):
+    (tmp_path / "my handbook.pdf").write_bytes(b"%PDF" + b"x" * 200_000)
+    (tmp_path / "Prices.CSV").write_text("tea,1\n")
+    assert peag("list") == (0, "No documents yet. Add some with: peag docs add <file>...\n")
+    code, output = peag("add", "my handbook.pdf", "Prices.CSV")
+    assert (code, output) == (0, "Added my handbook.pdf\nAdded Prices.CSV\n"), output
+    assert (tmp_path / "docs/Prices.CSV").read_text() == "tea,1\n"
+    assert peag() == (0, "     0.0 KB  Prices.CSV\n     0.2 MB  my handbook.pdf\n")
+    assert peag("remove", "Prices.CSV") == (0, "Removed Prices.CSV\n")
+    assert sorted(p.name for p in (tmp_path / "docs").iterdir()) == ["my handbook.pdf"]
+
+
+@pytest.mark.parametrize("name, says", [
+    ("photo.jpg", "agents can't read photo.jpg"),
+    (".env.txt", "starts with a dot"),
+    ("missing.txt", "is not a file"),
+])
+def test_peag_docs_refuses_what_agents_cant_read(peag, tmp_path, name, says):
+    if name != "missing.txt":
+        (tmp_path / name).write_text("x")
+    code, output = peag("add", name)
+    assert code == 1 and says in output and list((tmp_path / "docs").iterdir()) == []
+
+
+@pytest.mark.parametrize("name", ["missing.txt", "../install.sh", ".hidden"])
+def test_peag_docs_removes_only_documents(peag, tmp_path, name):
+    (tmp_path / "install.sh").write_text("keep me")
+    code, output = peag("remove", name)
+    assert code == 1 and "Not removed" in output and (tmp_path / "install.sh").exists()

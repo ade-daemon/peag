@@ -319,3 +319,48 @@ def test_without_the_models_answer_tools_come_from_whole_words(gateway, models, 
 
     assert gateway.post("/v1/agents/build", json={"description": description}).status_code == 200
     assert created[0]["tools"] == tools
+
+
+# ── The documents folder ──────────────────────────────────────────────────────
+
+@pytest.fixture
+def reader(cluster, docs):
+    cluster.running("smart")
+    cluster.agents["reader"] = {"name": "Reader", "model": "smart", "tools": ["file_reader"]}
+
+
+def told(models):
+    return models.requests[0][2]["messages"][0]["content"]
+
+
+def test_an_agent_is_told_which_documents_it_can_read(gateway, models, reader, docs):
+    (docs / "plans").mkdir()
+    (docs / "plans" / "2027.md").write_text("Grow.")
+    (docs / ".hidden.txt").write_text("")
+    (docs / "lost+found").mkdir()
+    run(gateway, "reader")
+    assert told(models).endswith("The documents you can read: notes.txt, plans/2027.md.")
+
+
+def test_an_agent_is_told_when_there_are_none(gateway, models, reader, docs):
+    (docs / "notes.txt").unlink()
+    run(gateway, "reader")
+    assert told(models).endswith("Your documents folder is empty.")
+
+
+def test_a_long_list_of_documents_is_cut_short(gateway, models, reader, docs):
+    for n in range(60):
+        (docs / f"doc{n:02}.txt").write_text("")
+    run(gateway, "reader")
+    assert "doc49.txt and 11 more." in told(models)
+
+
+def test_an_agent_without_file_tools_isnt_told(gateway, models, researcher, docs):
+    run(gateway)
+    assert "documents" not in told(models)
+
+
+def test_asking_for_a_document_that_isnt_there_names_those_that_are(docs):
+    assert use("file_reader", path="notse.txt") == (
+        "There is no document notse.txt. The documents you can read: notes.txt."
+    )
