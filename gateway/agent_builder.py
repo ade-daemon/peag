@@ -23,8 +23,7 @@ from kubernetes import client, config as kube_config
 from kubernetes.client.rest import ApiException
 
 from model_client import model_client
-from state import get_state, ModelState
-from scheduler import spin_up, wait_until_warm, _get_model_config
+from scheduler import ensure_warm_or_running, _get_model_config
 
 logger = logging.getLogger(__name__)
 
@@ -92,21 +91,8 @@ async def _call_llm(description: str) -> str:
     Call the smart model to parse the description into a JSON AgentConfig spec.
     Ensures the model is warm before calling.
     """
-    config_name = "fast"
-
-    # Warm the model if needed
-    state = get_state(config_name)
-    if state == ModelState.COLD:
-        triggered = await spin_up(config_name)
-        if not triggered:
-            raise RuntimeError("Could not spin up the smart model for agent building")
-        warm = await wait_until_warm(config_name, timeout=300)
-        if not warm:
-            raise RuntimeError("Smart model timed out during warm-up")
-    elif state == ModelState.WARMING:
-        warm = await wait_until_warm(config_name)
-        if not warm:
-            raise RuntimeError("Smart model did not become ready in time")
+    # Raises ModelUnavailable, a RuntimeError, if neither model can answer
+    config_name = await ensure_warm_or_running("fast")
 
     mc_spec = _get_model_config(config_name)
     actual_model = mc_spec.get("modelName", config_name) if mc_spec else config_name

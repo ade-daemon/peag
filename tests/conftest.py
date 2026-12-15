@@ -61,6 +61,7 @@ class FakeCluster:
 
     def __init__(self):
         self.configs = {"fast": dict(CPU_MODEL), "smart": dict(GPU_MODEL)}
+        self.agents = {}            # AgentConfigs: name → spec
         self.deployments = {}
         self.services = set()
         self.created = []           # every deployment ever created, in order
@@ -101,11 +102,12 @@ class FakeCluster:
             raise ApiException(status=503, reason="the API server is down")
 
     # The Kubernetes API
-    def get_namespaced_custom_object(self, name, **_):
+    def get_namespaced_custom_object(self, name, plural, **_):
         self._answer()
-        if name not in self.configs:
+        objects = self.agents if plural == "agentconfigs" else self.configs
+        if name not in objects:
             raise ApiException(status=404)
-        return {"metadata": {"name": name}, "spec": self.configs[name]}
+        return {"metadata": {"name": name}, "spec": objects[name]}
 
     def list_namespaced_custom_object(self, **_):
         self._answer()

@@ -429,3 +429,66 @@ esac""")
     subprocess.run(command, env=env, timeout=20, check=True)
     pulled = tmp_path / "pulled"
     assert (pulled.read_text() if pulled.exists() else "") == pulls
+
+
+# ── Agents ───────────────────────────────────────────────────────────────────
+
+AGENT_NEEDS_SMART = "First write a python function. Then test it. Finally explain how it works."
+
+
+def run_agent(gateway, model, message=AGENT_NEEDS_SMART):
+    return gateway.post(f"/v1/agents/helper-{model}/run", json={"message": message}).json()
+
+
+@pytest.fixture
+def agents(cluster):
+    for model in ("auto", "fast", "smart"):
+        cluster.agents[f"helper-{model}"] = {"name": "Helper", "model": model, "tools": []}
+
+
+@pytest.mark.parametrize("model, chosen, running, runs", [
+    ("auto", "smart", "fast", "qwen2.5:1.5b"),
+    ("smart", "smart", "fast", "qwen2.5:1.5b"),
+    ("fast", "fast", "smart", "llama3"),
+])
+def test_an_agent_uses_the_running_model_if_its_own_doesnt_fit(
+    gateway, cluster, models, agents, model, chosen, running, runs
+):
+    cluster.running(running)
+    cluster.unschedulable = NO_MEMORY
+    for _ in range(2):  # the second time without trying the other again
+        result = run_agent(gateway, model)
+        assert (result.get("response"), result.get("model_used"), result.get("actual_model")) == ("Hi!", running, runs)
+    assert cluster.created == [f"peag-{chosen}"]
+
+
+def test_an_agent_explains_if_no_model_can_answer(gateway, cluster, agents):
+    cluster.unschedulable = NO_MEMORY
+    assert "not enough free memory" in run_agent(gateway, "auto")["error"]
+    assert cluster.created == ["peag-smart"]  # not another 10 seconds on the other model
+
+
+def test_an_agent_still_reports_a_missing_gpu(gateway, cluster, agents):
+    cluster.running("fast")
+    cluster.unschedulable = "0/1 nodes are available: 1 Insufficient nvidia.com/gpu."
+    assert "no free GPU" in run_agent(gateway, "smart")["error"]
+
+
+def test_an_agent_uses_its_model_when_there_is_room(gateway, cluster, models, agents):
+    cluster.running("fast")
+    assert run_agent(gateway, "auto")["model_used"] == "smart"
+
+
+@pytest.mark.parametrize("running, answers", [([], "fast"), (["fast"], "fast"), (["smart"], "smart")])
+def test_the_agent_builder_uses_the_running_model_if_fast_doesnt_fit(cluster, models, running, answers):
+    import agent_builder
+    cluster.running(*running)
+    cluster.unschedulable = NO_MEMORY if running == ["smart"] else None
+    assert asyncio.run(agent_builder._call_llm("Summarise the news every day")) == "Hi!"
+    assert models.requests[-1][0] == answers
+
+
+def test_the_agent_builder_explains_if_no_model_can_answer(gateway, cluster):
+    cluster.unschedulable = NO_MEMORY
+    reply = gateway.post("/v1/agents/build", json={"description": "Summarise the news every day"})
+    assert reply.status_code == 503 and "not enough free memory" in reply.json()["detail"]

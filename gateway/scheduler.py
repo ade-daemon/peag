@@ -502,6 +502,34 @@ async def wait_until_warm(model_name: str, timeout: int = 900) -> bool:
     return False
 
 
+def running_instead(tier: str) -> str | None:
+    """The other tier, if it is running or starting."""
+    other = "smart" if tier == "fast" else "fast"
+    return other if get_state(other) != ModelState.COLD else None
+
+
+async def ensure_warm_or_running(tier: str) -> str:
+    """
+    For a model that PEAG picked itself: start it and wait for it, like ensure_warm().
+    If there is no room for it while the other tier is running, the other is used
+    instead. Returns the tier to use. Raises ModelUnavailable on failure.
+    """
+    other = running_instead(tier)
+    if other and get_state(tier) == ModelState.COLD and didnt_fit_recently(tier):
+        logger.info(f"No room for {tier} → {other}")
+        tier = other
+    try:
+        await ensure_warm(tier)
+        return tier
+    except ModelDoesntFit:
+        other = running_instead(tier)
+        if not other:
+            raise
+        logger.info(f"No room for {tier} → {other}")
+        await ensure_warm(other)
+        return other
+
+
 async def restart_if_stopped(model_name: str) -> None:
     """
     Make sure a model that couldn't be reached is really running, whatever its

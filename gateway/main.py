@@ -16,7 +16,7 @@ from state import (
 from model_client import REPLY_TIMEOUT_SECONDS, model_client
 from scheduler import (
     UNSCHEDULABLE_GRACE_SECONDS, ModelDoesntFit, ModelUnavailable, backend_model, check_startup,
-    didnt_fit_recently, ensure_warm, find_model, list_model_configs, spin_up, wait_until_warm, _get_model_config
+    didnt_fit_recently, ensure_warm, find_model, list_model_configs, running_instead, spin_up, wait_until_warm, _get_model_config
 )
 from task_intelligence import extract_prompt, is_chat_housekeeping, route
 
@@ -105,12 +105,6 @@ def _is_auto(name: str) -> bool:
     return name.removesuffix(":latest") == AUTO_MODEL
 
 
-def _running_instead(tier: str) -> str | None:
-    """The other tier, if it is running or starting."""
-    other = "smart" if tier == "fast" else "fast"
-    return other if get_state(other) != ModelState.COLD else None
-
-
 def _choose_model(name: str, messages: list) -> tuple[str, str] | None:
     """The ModelConfig for a requested model and the Ollama model it runs, or None."""
     if _is_auto(name):
@@ -125,7 +119,7 @@ def _choose_model(name: str, messages: list) -> tuple[str, str] | None:
             logger.info(f"{AUTO_MODEL}: task={task_type} complexity={complexity} → {name}")
             # Finding out again that it doesn't fit would take 10 seconds for every prompt
             if get_state(name) == ModelState.COLD and didnt_fit_recently(name):
-                other = _running_instead(name)
+                other = running_instead(name)
                 if other:
                     logger.info(f"{AUTO_MODEL}: no room for {name} → {other}")
                     name = other
@@ -141,7 +135,7 @@ async def _answer(requested: str, found: tuple[str, str], send):
     try:
         return await send(*found)
     except ModelDoesntFit:
-        other = _running_instead(found[0]) if _is_auto(requested) else None
+        other = running_instead(found[0]) if _is_auto(requested) else None
         found_other = await asyncio.to_thread(find_model, other) if other else None
         if not found_other:
             raise

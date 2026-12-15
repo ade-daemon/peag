@@ -5,7 +5,7 @@ from datetime import datetime, timezone
 from kubernetes import client, config as kube_config
 from kubernetes.client.rest import ApiException
 from model_client import model_client
-from scheduler import ModelUnavailable, ensure_warm
+from scheduler import ModelUnavailable, ensure_warm_or_running
 from task_intelligence import route
 
 logger = logging.getLogger(__name__)
@@ -560,13 +560,14 @@ async def run_agent(
     else:
         config_name = "smart"
 
-    logger.info(f"Agent '{agent_name}' using model config: {config_name}")
-
     # ── Ensure model is warm ──────────────────────────────────────────────────────────────────────────
+    # The agent builder chose the model, not a person, so the running one may stand in
     try:
-        await ensure_warm(config_name)
+        config_name = await ensure_warm_or_running(config_name)
     except ModelUnavailable as e:
         return {"error": str(e)}
+
+    logger.info(f"Agent '{agent_name}' using model config: {config_name}")
 
     # ── Get actual model name from config ─────────────────────────────────────────────────────────────────────────────
     from scheduler import _get_model_config
