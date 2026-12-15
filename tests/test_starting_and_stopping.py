@@ -414,6 +414,16 @@ def test_volumes(name, hardware, volume):
     assert pod.volumes[0].persistent_volume_claim.claim_name == volume
 
 
+@pytest.mark.parametrize("hardware, runtime", [("gpu", "nvidia"), ("cpu", None)])
+def test_a_model_on_the_gpu_runs_with_the_runtime_that_gives_it_the_gpu(hardware, runtime):
+    pod = scheduler._build_deployment("smart", {"hardware": hardware, "runtimeClassName": "nvidia"}).spec.template.spec
+    assert pod.runtime_class_name == runtime
+
+
+def test_a_model_on_the_gpu_needs_no_runtime_class_where_there_is_none():
+    assert scheduler._build_deployment("smart", {"hardware": "gpu"}).spec.template.spec.runtime_class_name is None
+
+
 @pytest.mark.parametrize("downloaded, pulls", [(True, ""), (False, "qwen2.5:1.5b")])
 def test_a_downloaded_model_starts_without_internet(tmp_path, downloaded, pulls):
     ollama = tmp_path / "ollama"

@@ -146,6 +146,10 @@ check_requirements() {
     GPU_VRAM=$(nvidia-smi --query-gpu=memory.total --format=csv,noheader 2>/dev/null | head -1)
     ok "GPU: $GPU_NAME ($GPU_VRAM)"
     HAS_GPU=true
+  elif nvidia_card_present; then
+    warn "This machine has an NVIDIA GPU, but its driver isn't working (nvidia-smi fails)."
+    warn "Models will run on the CPU. To use the GPU, install the driver (sudo ubuntu-drivers install),"
+    warn "restart the machine, and run this installer again."
   else
     warn "No NVIDIA GPU detected. Models will run on the CPU (slower)."
   fi
@@ -264,6 +268,10 @@ check_model_memory() {
       return 0
     fi
   done
+  local vram_mb="${GPU_VRAM%% *}"
+  if [ "$HAS_GPU" = true ] && [[ "$vram_mb" =~ ^[0-9]+$ ]] && [ $((smart_gb * 1024)) -gt "$vram_mb" ]; then
+    warn "$SMART_MODEL needs about ${smart_gb}GB and the GPU has $((vram_mb / 1024))GB. What doesn't fit runs on the CPU, slower."
+  fi
   if [ "$nodes" -eq 1 ] && [ $(((fast_gb + smart_gb) * 1024)) -gt "$free_mb" ]; then
     warn "Not enough memory to run both models at once (${fast_gb}GB + ${smart_gb}GB)."
     echo "  While one is running, requests for the other by name will fail until the first"
@@ -339,6 +347,15 @@ select_models() {
   echo ""
 }
 
+# An NVIDIA display or 3D controller on the PCI bus, whether or not its driver works
+nvidia_card_present() {
+  local dev
+  for dev in /sys/bus/pci/devices/*; do
+    [ "$(cat "$dev/vendor" 2>/dev/null)" = 0x10de ] && [[ "$(cat "$dev/class" 2>/dev/null)" == 0x03* ]] && return 0
+  done
+  return 1
+}
+
 install_dependencies() {
   info "Installing dependencies..."
   if ! command -v curl >/dev/null || [ ! -s /etc/ssl/certs/ca-certificates.crt ]; then
@@ -382,6 +399,24 @@ $2"
   echo "$content" > "$1"
 }
 
+# NVIDIA's container toolkit lets containers use the GPU. When k3s starts, it finds the
+# toolkit and adds an "nvidia" runtime for them.
+install_gpu_toolkit() {
+  info "Installing NVIDIA's container toolkit..."
+  local keyring=/usr/share/keyrings/nvidia-container-toolkit-keyring.gpg
+  local repo=https://nvidia.github.io/libnvidia-container
+  if ! command -v gpg >/dev/null; then
+    apt-get install -y -qq -o DPkg::Lock::Timeout=600 gnupg >/dev/null || return 1
+  fi
+  curl -fsSL "$repo/gpgkey" | gpg --batch --yes --dearmor -o "$keyring" || return 1
+  curl -fsSL "$repo/stable/deb/nvidia-container-toolkit.list" \
+    | sed "s#deb https://#deb [signed-by=$keyring] https://#" \
+    > /etc/apt/sources.list.d/nvidia-container-toolkit.list || return 1
+  apt-get update -qq || return 1
+  apt-get install -y -qq -o DPkg::Lock::Timeout=600 nvidia-container-toolkit >/dev/null || return 1
+  ok "NVIDIA container toolkit installed."
+}
+
 install_k3s() {
   info "Installing Kubernetes (k3s)..."
 
@@ -396,6 +431,14 @@ install_k3s() {
 
   local restart=false
   if configure_image_downloads; then restart=true; fi
+  if [ "$HAS_GPU" = true ] && ! command -v nvidia-container-runtime >/dev/null; then
+    if install_gpu_toolkit; then
+      # k3s looks for NVIDIA's runtime when it starts
+      systemctl is-active --quiet k3s 2>/dev/null && restart=true
+    else
+      warn "Couldn't install NVIDIA's container toolkit, so the models will run on the CPU."
+    fi
+  fi
 
   curl -sfL https://get.k3s.io | sh -s - "${k3s_args[@]}"
   if [ "$restart" = true ]; then
@@ -413,10 +456,36 @@ install_k3s() {
   echo ""
 }
 
+# How many GPUs Kubernetes can give to pods, on all nodes together
+schedulable_gpus() {
+  kubectl get nodes -o jsonpath='{range .items[*]}{.status.allocatable.nvidia\.com/gpu}{"\n"}{end}' \
+    | awk '{s+=$1} END{print s+0}'
+}
+
+# Let k3s give pods the GPU: NVIDIA's device plugin tells Kubernetes about it
+enable_gpu() {
+  local config="${PEAG_K3S_DATA_DIR:-/var/lib/rancher/k3s}/agent/etc/containerd/config.toml"
+  if ! grep -Eqs "runtimes\.['\"]nvidia['\"]\]" "$config"; then
+    warn "k3s has no NVIDIA runtime, so it can't give the GPU to the models."
+    return 1
+  fi
+  info "Setting up the GPU for Kubernetes..."
+  kubectl label nodes --all node-type=gpu --overwrite >/dev/null
+  apply k8s/gpu/nvidia-device-plugin.yaml
+  local i
+  for i in $(seq 100); do
+    [ "$(schedulable_gpus)" -eq 0 ] || return 0
+    sleep 3
+  done
+  warn "Kubernetes still doesn't see the GPU after 5 minutes. The device plugin's last log lines:"
+  kubectl logs -n kube-system ds/nvidia-device-plugin-daemonset --tail=5 2>&1 | sed 's/^/  /' >&2 || true
+  return 1
+}
+
 # apply_modelconfig TIER MODEL SIZE HARDWARE
 apply_modelconfig() {
   local tier="$1" model="$2" size="$3" hardware="$4"
-  local cpu_req cpu_lim ttl behaviour concurrency replicas gpu_limit=""
+  local cpu_req cpu_lim ttl behaviour concurrency replicas gpu_limit="" runtime="" runtime_line=""
 
   if [ "$tier" = fast ]; then
     model_resources "$size" 2
@@ -427,18 +496,24 @@ apply_modelconfig() {
   fi
   if [ "$hardware" = gpu ]; then
     gpu_limit=$'\n      nvidia.com/gpu: "1"'
+    # NVIDIA's runtime gives a container the GPU (k3s, and NVIDIA's GPU operator, call it nvidia)
+    if kubectl get runtimeclass nvidia >/dev/null 2>&1; then
+      runtime=nvidia
+      runtime_line=$'\n  runtimeClassName: nvidia'
+    fi
   fi
 
-  local previous
-  previous=$(kubectl get modelconfig "$tier" -n $NS -o jsonpath='{.spec.modelName} {.spec.hardware}' 2>/dev/null || true)
-  if [ "$previous" = "$model $hardware" ]; then
+  local previous p_model p_hardware p_runtime
+  previous=$(kubectl get modelconfig "$tier" -n $NS -o jsonpath='{.spec.modelName} {.spec.hardware} {.spec.runtimeClassName}' 2>/dev/null || true)
+  read -r p_model p_hardware p_runtime <<< "$previous" || true
+  if [ "$p_model $p_hardware $p_runtime" = "$model $hardware $runtime" ]; then
     # Its memory, idle time and so on may have been adjusted since
     echo "modelconfig/$tier unchanged (exists)"
     return 0
   fi
 
-  # A different model needs a fresh pod; the gateway recreates it on the next request
-  if [ -n "$previous" ] && [ "${previous% *}" != "$model" ]; then
+  # A different model or hardware needs a fresh pod; the gateway recreates it on the next request
+  if [ -n "$p_model" ]; then
     kubectl delete deployment "peag-$tier" -n $NS --ignore-not-found >/dev/null
   fi
 
@@ -453,7 +528,7 @@ metadata:
 spec:
   modelName: "$model"
   backend: ollama
-  hardware: $hardware
+  hardware: $hardware$runtime_line
   coldStartBehaviour: $behaviour
   idleTTLSeconds: $ttl
   resources:
@@ -530,14 +605,20 @@ install_peag() {
   done
 
   # Use a GPU only if Kubernetes can actually schedule one (needs the NVIDIA device plugin)
-  local k8s_gpus hardware=cpu
-  k8s_gpus=$(kubectl get nodes -o jsonpath='{range .items[*]}{.status.allocatable.nvidia\.com/gpu}{"\n"}{end}' \
-             | awk '{s+=$1} END{print s+0}')
-  if [ "$k8s_gpus" -gt 0 ]; then
+  local hardware=cpu
+  if [ "$(schedulable_gpus)" -eq 0 ] && [ "$HAS_GPU" = true ] && [ "${PEAG_USE_EXISTING_CLUSTER:-}" != "1" ]; then
+    enable_gpu || true
+  fi
+  if [ "$(schedulable_gpus)" -gt 0 ]; then
     hardware=gpu
+    ok "The smart model will run on the GPU."
   elif [ "$HAS_GPU" = true ]; then
-    warn "This machine has a GPU, but Kubernetes can't use it yet (no NVIDIA device plugin)."
-    warn "The smart model will run on the CPU. See the README to enable the GPU."
+    if [ "${PEAG_USE_EXISTING_CLUSTER:-}" = "1" ]; then
+      warn "This machine has a GPU, but Kubernetes can't use it yet (no NVIDIA device plugin)."
+      warn "The smart model will run on the CPU. See the README to enable the GPU."
+    else
+      warn "The smart model will run on the CPU. Run the installer again to retry the GPU."
+    fi
   fi
   apply_modelconfig fast  "$FAST_MODEL"  "$FAST_SIZE"  cpu
   apply_modelconfig smart "$SMART_MODEL" "$SMART_SIZE" "$hardware"

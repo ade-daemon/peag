@@ -202,6 +202,8 @@ def _build_deployment(model_name: str, spec: dict) -> client.V1Deployment:
                 spec=client.V1PodSpec(
                     containers=[container],
                     affinity=affinity,
+                    # On k3s a container only sees the GPU if it runs with NVIDIA's runtime
+                    runtime_class_name=spec.get("runtimeClassName") if hardware == "gpu" else None,
                     volumes=[
                         client.V1Volume(
                             name=pvc_name,

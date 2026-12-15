@@ -40,8 +40,10 @@ KUBECTL = """#!/bin/bash
 case "$*" in
   "get modelconfigs "*) [ -z "$FAST$SMART" ] || printf "fast=%s\\nsmart=%s\\n" "$FAST" "$SMART";;
   "get modelconfig fast "*) [ -z "$FAST" ] || echo "$FAST cpu";;
-  "get modelconfig smart "*) [ -z "$SMART" ] || echo "$SMART cpu";;
-  "apply -f -") grep modelName;;
+  "get modelconfig smart "*) [ -z "$SMART" ] || echo "$SMART ${SMART_NOW:-cpu}";;
+  "get runtimeclass nvidia") [ -n "$NVIDIA_RUNTIME" ];;
+  "get nodes "*allocatable.nvidia*) echo "${GPUS:-}";;
+  "apply -f -") grep -E "modelName|hardware|runtimeClassName";;
   *) echo "kubectl $*" >&2;;  # install.sh hides the normal output of some
 esac"""
 
@@ -111,7 +113,82 @@ def test_an_update_can_change_a_model(choose, answer, model):
 
 
 def test_a_new_gpu_is_used(choose):
-    assert 'modelName: "mistral:7b"' in choose("", "", hardware="gpu", **IN_USE)
+    output = choose("", "", hardware="gpu", NVIDIA_RUNTIME="1", **IN_USE)
+    assert 'modelName: "mistral:7b"' in output and "hardware: gpu" in output
+    assert "runtimeClassName: nvidia" in output
+    assert "kubectl delete deployment peag-smart" in output    # its pod runs on the CPU
+
+
+def test_a_gpu_is_used_without_a_runtime_class_where_there_is_none(choose):
+    output = choose("", "", hardware="gpu", **IN_USE)
+    assert "hardware: gpu" in output and "runtimeClassName" not in output
+
+
+def test_an_update_keeps_a_model_on_the_gpu(choose):
+    output = choose("", "", hardware="gpu", NVIDIA_RUNTIME="1", SMART_NOW="gpu nvidia", **IN_USE)
+    assert "modelconfig/smart unchanged" in output and "kubectl delete" not in output
+
+
+def test_a_gpu_that_kubernetes_cant_give_out_any_more_moves_the_model_to_the_cpu(choose):
+    output = choose("", "", SMART_NOW="gpu nvidia", **IN_USE)
+    assert "hardware: cpu" in output and "kubectl delete deployment peag-smart" in output
+
+
+# ── Setting up the GPU on k3s ────────────────────────────────────────────────
+
+@pytest.fixture
+def enable_gpu(tmp_path):
+    """Run enable_gpu with k3s's containerd configuration; returns its exit code and output."""
+    kubectl = tmp_path / "kubectl"
+    kubectl.write_text(KUBECTL)
+    kubectl.chmod(0o755)
+    functions = (REPO / "install.sh").read_text().split("# ── Run installer")[0]
+    config = tmp_path / "k3s/agent/etc/containerd/config.toml"
+    config.parent.mkdir(parents=True)
+
+    def run(containerd_config, gpus):
+        config.write_text(containerd_config)
+        script = tmp_path / "gpu.sh"
+        script.write_text(functions + "\nsleep() { :; }\nenable_gpu\n")
+        result = subprocess.run(["bash", script], capture_output=True, text=True, env={
+            "PATH": f"{tmp_path}:/usr/bin:/bin", "PEAG_K3S_DATA_DIR": str(tmp_path / "k3s"), "GPUS": gpus,
+        })
+        return result.returncode, result.stdout + result.stderr
+    return run
+
+
+# What k3s writes when it finds NVIDIA's runtime: containerd 2 (k3s 1.31 and later), then 1
+NVIDIA_RUNTIME = [
+    "[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.'nvidia']\n  runtime_type = \"io.containerd.runc.v2\"",
+    '[plugins."io.containerd.grpc.v1.cri".containerd.runtimes."nvidia"]\n  runtime_type = "io.containerd.runc.v2"',
+]
+
+
+@pytest.mark.parametrize("config", NVIDIA_RUNTIME)
+def test_the_gpu_is_set_up_once_k3s_has_nvidias_runtime(enable_gpu, config):
+    code, output = enable_gpu(config, gpus="1")
+    assert code == 0
+    assert "kubectl label nodes --all node-type=gpu --overwrite" in output
+    assert "k8s/gpu/nvidia-device-plugin.yaml" in output
+
+
+def test_without_nvidias_runtime_the_gpu_isnt_set_up(enable_gpu):
+    code, output = enable_gpu("[plugins.'io.containerd.cri.v1.runtime'.containerd.runtimes.'runc']", gpus="1")
+    assert code == 1 and "k3s has no NVIDIA runtime" in output
+    assert "nvidia-device-plugin" not in output
+
+
+def test_a_gpu_kubernetes_never_sees_is_reported(enable_gpu):
+    code, output = enable_gpu(NVIDIA_RUNTIME[0], gpus="")
+    assert code == 1 and "still doesn't see the GPU" in output
+    assert "kubectl logs -n kube-system ds/nvidia-device-plugin-daemonset" in output
+
+
+def test_the_device_plugin_can_see_the_gpu():
+    plugin = yaml.safe_load((REPO / "k8s/gpu/nvidia-device-plugin.yaml").read_text())
+    pod = plugin["spec"]["template"]["spec"]
+    assert pod["runtimeClassName"] == "nvidia"
+    assert re.fullmatch(r"nvcr\.io/nvidia/k8s-device-plugin:v\d+\.\d+\.\d+", pod["containers"][0]["image"])
 
 
 def test_models_arent_replaced_unasked_when_kubernetes_is_down(choose):

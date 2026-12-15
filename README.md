@@ -85,9 +85,12 @@ Run from a checkout (`sudo ./install.sh`), the installer uses the local manifest
 - Internet access to install and to download models. After that PEAG runs offline, but k3s needs a
   default network route to start. On an isolated network without a gateway, add a dummy one
   ([k3s docs](https://docs.k3s.io/installation/airgap))
-- GPU optional. To use an NVIDIA GPU, install the
-  [NVIDIA device plugin](https://github.com/NVIDIA/k8s-device-plugin) so Kubernetes can schedule it;
-  the installer then runs the smart model on the GPU. Without it, both models run on the CPU.
+- GPU optional. With an NVIDIA GPU whose driver works (`nvidia-smi` answers), the installer adds
+  NVIDIA's container toolkit and [device plugin](https://github.com/NVIDIA/k8s-device-plugin) and runs
+  the smart model on the GPU; the fast one stays on the CPU. If the driver is missing, install it
+  (`sudo ubuntu-drivers install`), restart, and run the installer again. With
+  `PEAG_USE_EXISTING_CLUSTER=1`, set up the GPU in the cluster first (for example with NVIDIA's GPU
+  operator). Without a GPU, both models run on the CPU.
 
 ---
 

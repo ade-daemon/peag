@@ -62,6 +62,11 @@ spec:
                   enum: ["gpu", "cpu"]
                   description: "Target hardware class"
 
+                # ── The container runtime that gives the pod the GPU ────────
+                runtimeClassName:
+                  type: string
+                  description: "RuntimeClass for the model pod when hardware is gpu, e.g. nvidia (set by install.sh)"
+
                 # ── What to do when the model is cold ──────────────────────
                 coldStartBehaviour:
                   type: string
