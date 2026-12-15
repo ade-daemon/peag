@@ -381,11 +381,46 @@ def test_asking_for_a_document_that_isnt_there_names_those_that_are(docs):
 
 
 def test_a_document_search_without_sources_searches_every_document(docs):
-    (docs / "leave.md").write_text("Staff get 24 days of leave.")
+    (docs / "plans").mkdir()
+    (docs / "plans" / "leave.md").write_text("Staff get 24 days of leave.")
+    (docs / "notes.txt").write_text("The leave meeting is on Tuesday.")
     found = use("rag", query="days of leave")
-    assert found.startswith("[Source: leave.md") and "The meeting is on Tuesday." in found
+    assert found.startswith("[Source: plans/leave.md") and "[Source: notes.txt" in found
+
+
+def test_a_document_search_matches_words_not_punctuation_or_common_words(docs):
+    (docs / "leave.md").write_text("Up to 5 unused days can be carried into the next year.")
+    (docs / "notes.txt").write_text("The meeting is on Tuesday. What is it for? I can't say.")
+    found = use("rag", query="How many days of leave can I carry into next year?")
+    assert found.startswith("[Source: leave.md") and "notes.txt" not in found
+
+
+def test_a_document_search_that_matches_nothing_says_so(docs):
+    assert use("rag", query="parking spaces") == (
+        "Nothing in the documents matches: parking spaces. The documents you can read: notes.txt."
+    )
 
 
 def test_a_document_search_without_documents_says_how_to_add_them(docs):
     (docs / "notes.txt").unlink()
     assert "peag docs add" in use("rag", query="leave")
+
+
+@pytest.mark.parametrize("model", ["fast", "smart"])
+def test_a_documents_agent_searches_them_before_its_model_answers(gateway, cluster, models, docs, model):
+    cluster.running(model)          # fast: smart had no room, and fast's models don't call tools
+    cluster.agents["hr"] = {"name": "HR", "model": "smart", "tools": ["file_reader", "rag"]}
+    (docs / "leave.md").write_text("Up to 5 unused days can be carried into the next year.")
+    gateway.post("/v1/agents/hr/run", json={"message": "How many days carry over?"})
+    messages = models.requests[0][2]["messages"]
+    assert messages[-2]["tool_calls"][0]["function"] == {"name": "rag", "arguments": '{"query": "How many days carry over?"}'}
+    assert messages[-1]["tool_call_id"] == "documents-first"
+    assert messages[-1]["content"].startswith("[Source: leave.md") and "5 unused days" in messages[-1]["content"]
+
+
+def test_an_agent_with_only_file_reader_is_shown_the_search_as_a_note(gateway, models, reader, docs):
+    gateway.post("/v1/agents/reader/run", json={"message": "When is the meeting?"})
+    messages = models.requests[0][2]["messages"]
+    assert messages[-1]["role"] == "system"
+    assert messages[-1]["content"].startswith("A search of the documents for the user's message found:")
+    assert "The meeting is on Tuesday." in messages[-1]["content"]

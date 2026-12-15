@@ -3,6 +3,7 @@ import httpx
 import json
 import os
 import logging
+import re
 from datetime import datetime, timezone
 from kubernetes import client, config as kube_config
 from kubernetes.client.rest import ApiException
@@ -297,6 +298,17 @@ async def _tool_code_runner(code: str) -> str:
     return await run_python(code)
 
 
+# Words that say nothing about what a passage is about
+COMMON_WORDS = set("""a an and are as at be by can could do does for from had has have how i if in into is it
+its me my of on or our should so than that the their them then there these they this to us was we were what
+when where which who why will with would you your""".split())
+
+
+def _words(text: str) -> set[str]:
+    """The words of a text that say what it is about, without punctuation or case."""
+    return set(re.findall(r"\w+", text.lower())) - COMMON_WORDS
+
+
 async def _tool_rag(query: str, sources: list[str]) -> str:
     """
     Retrieval-Augmented Generation: find relevant passages from documents.
@@ -312,7 +324,7 @@ async def _tool_rag(query: str, sources: list[str]) -> str:
 
     all_chunks: list[tuple[float, str, str]] = []
     refused = []
-    query_words = set(query.lower().split())
+    query_words = _words(query)
 
     for src in sources:
         try:
@@ -343,8 +355,7 @@ async def _tool_rag(query: str, sources: list[str]) -> str:
             for i in range(0, len(words), chunk_size // 2):
                 chunk_words = words[i: i + chunk_size]
                 chunk = " ".join(chunk_words)
-                chunk_words_lower = set(w.lower() for w in chunk_words)
-                score = len(query_words & chunk_words_lower) / max(len(query_words), 1)
+                score = len(query_words & _words(chunk)) / max(len(query_words), 1)
                 all_chunks.append((score, src, chunk))
 
         except Exception as e:
@@ -354,7 +365,10 @@ async def _tool_rag(query: str, sources: list[str]) -> str:
     if not all_chunks:
         return f"RAG: could not read any of the provided sources: {' '.join(refused) or sources}"
 
-    top = sorted(all_chunks, key=lambda x: x[0], reverse=True)[:5]
+    top = sorted((c for c in all_chunks if c[0] > 0), key=lambda x: x[0], reverse=True)[:5]
+    if not top:
+        listed = f" {_documents_note()}" if any("://" not in src for src in sources) else ""
+        return f"Nothing in the documents matches: {query}.{listed}"
     parts = []
     for score, src, chunk in top:
         parts.append(f"[Source: {src} | relevance: {score:.2f}]\n{chunk}")
@@ -645,19 +659,24 @@ ALL_TOOL_SCHEMAS = {
 }
 
 
-async def _searched_first(user_message: str, as_tool_call: bool) -> list[dict]:
-    """The messages that show the model a web search for the user's message and its results."""
+async def _searched_first(user_message: str, tool: str, as_tool_call: bool) -> list[dict]:
+    """The messages that show the model a search for the user's message and what it found:
+    on the web (tool web_search) or in the documents (tool rag)."""
     query = user_message.strip()[:300]
-    logger.info(f"Searching the web before the model answers: {query[:100]}")
-    found = await _tool_web_search(query)
+    if tool == "web_search":
+        logger.info(f"Searching the web before the model answers: {query[:100]}")
+        found, where, call_id = await _tool_web_search(query), "A web search", "search-first"
+    else:
+        logger.info(f"Searching the documents before the model answers: {query[:100]}")
+        found, where, call_id = await _tool_rag(query, []), "A search of the documents", "documents-first"
     if not as_tool_call:
-        return [{"role": "system", "content": f"A web search for the user's message found:\n\n{found}"}]
+        return [{"role": "system", "content": f"{where} for the user's message found:\n\n{found}"}]
     return [
         {"role": "assistant", "content": "", "tool_calls": [{
-            "id": "search-first", "type": "function",
-            "function": {"name": "web_search", "arguments": json.dumps({"query": query})},
+            "id": call_id, "type": "function",
+            "function": {"name": tool, "arguments": json.dumps({"query": query})},
         }]},
-        {"role": "tool", "tool_call_id": "search-first", "content": found},
+        {"role": "tool", "tool_call_id": call_id, "content": found},
     ]
 
 
@@ -755,10 +774,14 @@ async def run_agent(
         messages.extend(conversation_history[-10:])
     messages.append({"role": "user", "content": user_message})
 
-    # Search first, so that any model answers from what's on the web, not from memory.
-    # It can still search again.
+    # Search first, so that any model answers from what's on the web or in the documents, not
+    # from memory: the model may not call a tool at all, like the small ones fast has, which agents
+    # fall back to when smart has no room. It can still search again or open a whole document.
+    calls_tools = supports_tools and bool(tool_definitions)
     if "web_search" in tools:
-        messages.extend(await _searched_first(user_message, supports_tools and bool(tool_definitions)))
+        messages.extend(await _searched_first(user_message, "web_search", calls_tools))
+    if {"file_reader", "rag"} & set(tools):
+        messages.extend(await _searched_first(user_message, "rag", calls_tools and "rag" in tools))
 
     # ── Agent loop: at most 5 model calls ───────────────────────────────────────────────────────
     async with model_client(config_name) as http:

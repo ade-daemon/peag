@@ -115,7 +115,7 @@ peag set-model smart mistral:7b
 ```
 ┌─────────────────────────────────────────────────────┐
 │                    Clients                          │
-│         Open WebUI · Claude Code · Cursor           │
+│        Open WebUI · Cursor · Continue.dev           │
 │              Any OpenAI-compatible tool             │
 └──────────────────────┬──────────────────────────────┘
                        │
@@ -171,7 +171,9 @@ PEAG includes a full agent framework. Agents can:
 
 ### Documents for agents
 
-Agents with the `file_reader` or `rag` tool read the documents you add, and are told which there are:
+Agents with the `file_reader` or `rag` tool read the documents you add, and are told which there are.
+Before the agent's model answers, PEAG searches the documents for the question and gives it the passages
+that match, so even a model that never calls a tool answers from them:
 
 ```bash
 peag docs add handbook.pdf prices.csv   # add or replace
@@ -246,6 +248,7 @@ Agent Studio asks for a key on first use and remembers it in the browser.
 ## OpenAI-compatible tools
 
 PEAG works with any tool built for the OpenAI API. Use your PEAG API key wherever a key is asked for.
+Tools that only speak Anthropic's API, such as Claude Code, don't work with it: PEAG has no `/v1/messages`.
 
 For the model, use any of these (`GET /v1/models` lists them):
 
@@ -254,13 +257,6 @@ For the model, use any of these (`GET /v1/models` lists them):
 | `peag-auto` | PEAG picks the fast or the smart model to suit the request. If there isn't enough memory to start it while the other is running, the other answers |
 | `fast`, `smart` | That tier, whichever model it runs at the moment |
 | A model's own name, e.g. `qwen2.5:1.5b` | The tier that runs that model |
-
-**Claude Code:**
-```bash
-export ANTHROPIC_BASE_URL=http://your-peag:30800
-export ANTHROPIC_API_KEY=$PEAG_API_KEY
-claude
-```
 
 **Cursor:**
 - Settings → Models → Override OpenAI Base URL → `http://your-peag:30800/v1`, and set the OpenAI API key to your PEAG key
