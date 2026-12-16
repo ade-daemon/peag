@@ -1,0 +1,163 @@
+# Held-out cases for peag-auto: the same levels as routing_cases.yaml (see its top for
+# what each level means), written before the router was, and never used to tune it.
+# Their score says how well the router does on prompts it wasn't shaped around. Tune
+# the router on routing_cases.yaml only; if a held-out case is fixed by name, move it
+# there and write a new one here.
+
+cases:
+  # ── Level 1 ────────────────────────────────────────────────────────────────
+  - {level: 1, prompt: "hello there"}
+  - {level: 1, prompt: "Cheers!"}
+  - {level: 1, prompt: "Great, thanks for the help"}
+  - {level: 1, prompt: "Just reply 'received' please"}
+  - {level: 1, prompt: "Is 9 greater than 4?"}
+  - {level: 1, prompt: "Capitalise every word: the quick brown fox"}
+  - {level: 1, prompt: "Count to five"}
+  - {level: 1, prompt: "Hey, are you there?"}
+  - {level: 1, prompt: "Remove the commas: red, green, blue"}
+  - {level: 1, prompt: "What is 3 times 4?"}
+  - {level: 1, prompt: "Sort these numbers from smallest to largest: 8, 3, 5, 1"}
+  - {level: 1, prompt: "Yes please"}
+  - {level: 1, prompt: "Write 'meeting moved to Friday' in all caps"}
+  - {level: 1, prompt: "What month comes before March?"}
+  - {level: 1, prompt: "Is water wet? Just yes or no."}
+  - {level: 1, prompt: "Nice one 👍"}
+
+  # ── Level 2 ────────────────────────────────────────────────────────────────
+  - {level: 2, prompt: "Who discovered penicillin?"}
+  - {level: 2, prompt: "What's the largest ocean on Earth?"}
+  - {level: 2, prompt: "How many continents are there?"}
+  - {level: 2, prompt: "What does HTTP stand for?"}
+  - {level: 2, prompt: "Translate 'where is the train station' into German"}
+  - {level: 2, prompt: "What is the meaning of 'ubiquitous'?"}
+  - {level: 2, prompt: "Convert 5 pounds to kilograms"}
+  - {level: 2, prompt: "What's 15% of 80?"}
+  - {level: 2, prompt: "Give me three synonyms for 'happy'"}
+  - {level: 2, prompt: "When did the Second World War end?"}
+  - {level: 2, prompt: "List the planets in our solar system"}
+  - {level: 2, prompt: "Rewrite this more politely: send me the file now"}
+  - {level: 2, prompt: "Is this review positive or negative? 'The delivery was late and the box was crushed.'"}
+  - {level: 2, prompt: "What's the email address in this text? 'Contact jo.bello@example.org for details.'"}
+  - {level: 2, prompt: "What is a noun?"}
+  - {level: 2, prompt: "How many hours are in a week?"}
+
+  # ── Level 3 ────────────────────────────────────────────────────────────────
+  - {level: 3, prompt: "Explain how vaccines work in simple terms"}
+  - {level: 3, prompt: "Write a short email asking my manager for Friday off"}
+  - {level: 3, prompt: "What are some tips for sleeping better?"}
+  - {level: 3, prompt: "Write a SQL query to count orders per customer"}
+  - {level: 3, prompt: "How do I reverse a string in JavaScript?"}
+  - {level: 3, prompt: "Summarise this: Our quarterly sales rose 12%, driven mostly by the new subscription plan. Costs also rose because of hiring in support. Next quarter we will focus on retention and reducing churn among small customers."}
+  - {level: 3, prompt: "Write a four-line poem about the sea"}
+  - {level: 3, prompt: "What's the difference between weather and climate?"}
+  - {level: 3, prompt: "Give me a simple recipe for pancakes"}
+  - {level: 3, prompt: "How do I make a bulleted list in Markdown?"}
+  - {level: 3, prompt: "Write a bash one-liner that counts the lines in every .txt file in a folder"}
+  - {level: 3, prompt: "Draft a friendly reminder to the team about tomorrow's 10am standup"}
+  - {level: 3, prompt: "Why is the sky blue?"}
+  - {level: 3, prompt: "Suggest a theme for our office end-of-year party"}
+  - {level: 3, prompt: "How should I prepare for a job interview?"}
+  - {level: 3, prompt: "Write a Python loop that prints the numbers 1 to 10"}
+
+  # ── Level 4 ────────────────────────────────────────────────────────────────
+  - {level: 4, prompt: "Write a Python function that validates an email address with a regex, and unit tests for it"}
+  - {level: 4, prompt: "My Flask app returns 500 when I post JSON. Here's the error: TypeError: 'NoneType' object is not subscriptable at data = request.json['name']. What's wrong and how do I fix it?"}
+  - {level: 4, prompt: "A train leaves at 9:15 travelling at 80 km/h. Another leaves the same station at 10:00 at 100 km/h on the same track. When does the second catch up?"}
+  - {level: 4, prompt: "Prove by induction that 1 + 2 + ... + n = n(n+1)/2"}
+  - {level: 4, prompt: "Compare PostgreSQL and MongoDB for an inventory system, with the trade-offs of each"}
+  - {level: 4, prompt: "Extract every date, amount and payee from these bank lines into JSON: 03/02 TESCO 23.40; 05/02 RENT 950.00; 07/02 NETFLIX 10.99"}
+  - {level: 4, prompt: "Write a 600-word blog post on why small businesses should back up their data"}
+  - {level: 4, prompt: "Refactor this to avoid the nested loops: for a in xs:\n    for b in ys:\n        if a == b:\n            out.append(a)"}
+  - {level: 4, prompt: "Write a Dockerfile for a Node.js app that uses a multi-stage build"}
+  - {level: 4, prompt: "What are the pros and cons of moving our team to a four-day week?"}
+  - {level: 4, prompt: "Write a REST API in FastAPI with endpoints to create, read, update and delete notes"}
+  - {level: 4, prompt: "Explain the difference between processes and threads, with an example of when to use each"}
+  - {level: 4, prompt: "Write a cover letter for a junior data analyst role, highlighting Excel, SQL and a statistics degree"}
+  - {level: 4, prompt: "Why does this SQL return duplicates? SELECT c.name, o.total FROM customers c JOIN orders o ON c.id = o.customer_id JOIN payments p ON p.order_id = o.id"}
+  - {level: 4, prompt: "Create a one-week study plan for learning the basics of statistics"}
+  - {level: 4, prompt: "If I invest £200 a month at 5% a year compounded monthly, how much will I have after 10 years? Show the working."}
+
+  # ── Level 5 ────────────────────────────────────────────────────────────────
+  - {level: 5, prompt: "Write a thread-safe LRU cache in Java with a configurable capacity, and explain how it avoids races"}
+  - {level: 5, prompt: "Five people sit in a row. Ann is not at either end. Ben sits right of Cara. Dan is next to Ed but not next to Ann. Cara is in the middle. Who sits where?"}
+  - {level: 5, prompt: "Review this supplier agreement clause for risks to us as the buyer: 'The Supplier's total liability shall not exceed the fees paid in the preceding month, and the Supplier may vary prices on 7 days' notice.'"}
+  - {level: 5, prompt: "Write a recursive descent parser in Python for arithmetic expressions with +, -, *, / and parentheses"}
+  - {level: 5, prompt: "Plan a three-day offsite for 40 people with a £15,000 budget, two vegetarian-only meals, no travel over 2 hours from Leeds, and a half-day workshop each day"}
+  - {level: 5, prompt: "Our startup has £400k cash, burns £55k a month, and revenue grows 8% a month from £20k. When do we run out of money, and what has to change to reach break-even before then?"}
+  - {level: 5, prompt: "Debug this Go code that sometimes deadlocks: two goroutines each lock mutex A then B, and B then A respectively, under load"}
+  - {level: 5, prompt: "Write a Python async web crawler that respects robots.txt, limits concurrency to 10 requests, and retries with backoff"}
+  - {level: 5, prompt: "Explain how Raft leader election works, and what happens during a network partition"}
+  - {level: 5, prompt: "Analyse this employment contract's non-compete clause under UK law: 24 months, worldwide, covering any business in software"}
+  - {level: 5, prompt: "Optimise this query that takes 40 seconds on 50 million rows: SELECT * FROM events WHERE DATE(created_at) = '2026-01-01' ORDER BY user_id"}
+  - {level: 5, prompt: "Write a state machine for a vending machine that handles coins, selection, refunds and out-of-stock, in TypeScript"}
+  - {level: 5, prompt: "A bat and a ball cost £1.10. The bat costs £1 more than the ball. Three of these sets and two extra balls cost how much? Explain each step."}
+  - {level: 5, prompt: "Design the database schema for a multi-tenant booking system with recurring appointments and staff availability"}
+  - {level: 5, prompt: "Implement Dijkstra's algorithm with a priority queue in C++, and handle unreachable nodes"}
+  - {level: 5, prompt: "Compare three ways to do zero-downtime database migrations, and pick one for a busy Postgres-backed Rails app"}
+
+  # ── Level 6 ────────────────────────────────────────────────────────────────
+  - {level: 6, prompt: "Design a URL shortener that handles 100,000 writes and 10 million reads a second across three regions, with analytics. Cover storage, caching, ID generation and failure modes."}
+  - {level: 6, prompt: "Prove that there are infinitely many primes of the form 4k+3"}
+  - {level: 6, prompt: "Do a threat model of our login flow: password plus SMS code, sessions in JWTs stored in localStorage, password reset by email link. List the attacks and the fixes, by severity."}
+  - {level: 6, prompt: "Find all functions f from the reals to the reals with f(x + y) = f(x) + f(y) and f(xy) = f(x)f(y)"}
+  - {level: 6, prompt: "Design a real-time fraud detection system for card payments at 20,000 transactions a second, with under 50ms added latency"}
+  - {level: 6, prompt: "Audit this smart contract withdraw function for vulnerabilities: function withdraw(uint amount) { require(balances[msg.sender] >= amount); msg.sender.call{value: amount}(\"\"); balances[msg.sender] -= amount; }"}
+  - {level: 6, prompt: "Write a full due diligence checklist and risk analysis for acquiring a 200-person SaaS company, covering finance, legal, tech, people and customers"}
+  - {level: 6, prompt: "Design a distributed rate limiter for an API gateway running in 12 data centres, with consistent limits per customer"}
+  - {level: 6, prompt: "Explain how to make a Kubernetes cluster multi-tenant safely: isolation, network policy, resource limits, secrets, and what still leaks between tenants"}
+  - {level: 6, prompt: "A sequence has a1 = 1 and a(n+1) = a(n) + 1/a(n). Prove that a(100) is between 14 and 18."}
+  - {level: 6, prompt: "Write a migration plan to move a monolithic banking app to microservices without downtime, including data ownership, consistency and rollback"}
+  - {level: 6, prompt: "Analyse the security of this Rust FFI code that passes a Vec to C and back, and find memory safety bugs"}
+  - {level: 6, prompt: "Write a detailed technical design for end-to-end encrypted group chat with device sync and member removal"}
+  - {level: 6, prompt: "Design the data platform for a retailer with 3,000 stores: ingestion, streaming, warehouse, governance and cost controls"}
+  - {level: 6, prompt: "Build a lock-free multi-producer multi-consumer queue in C++ and explain the memory ordering for every atomic"}
+  - {level: 6, prompt: "Assess the regulatory risks of launching a lending app in the UK, EU and Nigeria at once, and how to structure compliance"}
+
+  # ── Level 7 ────────────────────────────────────────────────────────────────
+  - {level: 7, prompt: "Devise a new algorithm for approximate nearest neighbour search in high dimensions that beats HNSW on recall at the same memory, prove its complexity bounds, and give a reference implementation"}
+  - {level: 7, prompt: "Write a complete compiler in Rust for a small typed functional language with type inference, closures and garbage collection, targeting WebAssembly"}
+  - {level: 7, prompt: "Prove or disprove: every planar graph with no triangles is 3-colourable, and if true give a polynomial-time algorithm with a proof of correctness"}
+  - {level: 7, prompt: "Write a 30-page technical specification for a new consensus protocol tolerating Byzantine faults with optimal message complexity, including proofs of safety and liveness"}
+  - {level: 7, prompt: "Design and fully implement a distributed SQL database's transaction layer with serializable isolation across shards, and prove it never commits a non-serializable history"}
+  - {level: 7, prompt: "Find and fix every concurrency bug in this 2,000-line C++ trading engine, explaining each one, then prove the fixed order book matching is correct"}
+  - {level: 7, prompt: "Develop a novel cryptographic scheme for verifiable private set intersection, with a security proof in the UC model"}
+  - {level: 7, prompt: "Write the full legal and technical analysis of whether a large language model's training on copyrighted books is fair use in the US and lawful under EU text-and-data-mining exceptions, with case law"}
+  - {level: 7, prompt: "Design a new garbage collector for a JVM that achieves sub-millisecond pauses on 1TB heaps, with the algorithm, the proofs of safety, and the implementation plan"}
+  - {level: 7, prompt: "Formally verify in Coq that this red-black tree insertion preserves all the invariants, writing the full proof"}
+  - {level: 7, prompt: "Solve this research problem: give a tight bound on the mixing time of the Glauber dynamics for proper colourings of graphs with maximum degree d using q > 1.8d colours"}
+  - {level: 7, prompt: "Write a complete operating system kernel scheduler for heterogeneous big.LITTLE cores with energy-aware placement, real-time guarantees and a proof of starvation freedom"}
+  - {level: 7, prompt: "Reverse-engineer the protocol from these 400 lines of captured packets, write a full specification, and implement a compatible client and server"}
+  - {level: 7, prompt: "Invent a new method for training neural networks without backpropagation that scales to billions of parameters, derive it mathematically and compare its convergence to SGD"}
+  - {level: 7, prompt: "Produce a complete, production-ready implementation of the Paxos-based replicated log with membership changes, snapshotting and a Jepsen-style test suite"}
+
+  # ── Conversations ──────────────────────────────────────────────────────────
+  - level: 1
+    conversation:
+      - user: "Write a Python function to merge two sorted lists"
+      - assistant: "def merge(a, b): ..."
+      - user: "Perfect, thanks!"
+  - level: 2
+    conversation:
+      - user: "What's the capital of Kenya?"
+      - assistant: "Nairobi."
+      - user: "And of Ghana?"
+  - level: 4
+    conversation:
+      - user: "Write a Python function that reads a CSV of sales and returns the total per region"
+      - assistant: "def totals(path): ..."
+      - user: "Now make it handle missing values and write tests for it"
+  - level: 5
+    conversation:
+      - user: "I'm designing a job queue in Go"
+      - assistant: "Sounds good — what are the requirements?"
+      - user: "Exactly-once processing across 5 workers, retries with backoff, and no job lost if a worker crashes mid-task. How should I build it?"
+  - level: 3
+    conversation:
+      - user: "Write a short email to a client saying the delivery is late"
+      - assistant: "Dear client, ..."
+      - user: "Make it a bit warmer and add an apology"
+  - level: 1
+    conversation:
+      - user: "Explain the CAP theorem"
+      - assistant: "The CAP theorem says ..."
+      - user: "ok got it"

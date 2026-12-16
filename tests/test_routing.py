@@ -7,7 +7,11 @@ import yaml
 
 from task_intelligence import level_for
 
-CASES = yaml.safe_load((pathlib.Path(__file__).parent / "routing_cases.yaml").read_text())["cases"]
+HERE = pathlib.Path(__file__).parent
+# Tune the router on these; the held-out cases say how it does on prompts it wasn't tuned on
+SETS = {name: yaml.safe_load((HERE / file).read_text())["cases"]
+        for name, file in (("cases", "routing_cases.yaml"), ("held out", "routing_holdout.yaml"))}
+CASES = SETS["cases"]
 
 # Ladders of tiers, by level: every level, and the two tiers the installer sets up
 LADDERS = {"seven tiers": [1, 2, 3, 4, 5, 6, 7], "fast and smart": [2, 4]}
@@ -24,10 +28,10 @@ def tier(level, ladder):
     return next((t for t in ladder if t >= level), ladder[-1])
 
 
-def score(ladder):
+def score(ladder, cases=CASES):
     """How many cases got the right tier, one too small (a poor answer) or one too big (slower)."""
     counts, misses = Counter(), []
-    for case in CASES:
+    for case in cases:
         chosen, needed = tier(level_for(messages(case)), ladder), tier(case["level"], ladder)
         verdict = "right" if chosen == needed else "too small" if chosen < needed else "too big"
         counts[verdict] += 1
@@ -38,32 +42,42 @@ def score(ladder):
 
 def report():
     lines = []
-    for name, ladder in LADDERS.items():
-        counts, misses = score(ladder)
-        lines.append(f"{name}: {counts['right']} right, {counts['too small']} too small, "
-                     f"{counts['too big']} too big, of {len(CASES)}")
+    for set_name, cases in SETS.items():
+        for name, ladder in LADDERS.items():
+            counts, misses = score(ladder, cases)
+            lines.append(f"{set_name}, {name}: {counts['right']} right, {counts['too small']} too small, "
+                         f"{counts['too big']} too big, of {len(cases)}")
     return "\n".join(lines)
 
 
-def test_every_case_has_one_level_and_a_message_to_answer():
-    for case in CASES:
+@pytest.mark.parametrize("cases", SETS.values(), ids=SETS)
+def test_every_case_has_one_level_and_a_message_to_answer(cases):
+    for case in cases:
         assert set(case) in ({"level", "prompt"}, {"level", "conversation"}), case
         assert case["level"] in range(1, 8), case
         assert messages(case)[-1]["role"] == "user" and messages(case)[-1]["content"].strip(), case
 
 
-def test_every_level_has_enough_cases_to_count():
-    assert min(Counter(case["level"] for case in CASES).values()) >= 15
+@pytest.mark.parametrize("cases", SETS.values(), ids=SETS)
+def test_every_level_has_enough_cases_to_count(cases):
+    assert min(Counter(case["level"] for case in cases).values()) >= 15
+
+
+def test_no_case_is_in_both_sets():
+    prompts = [{messages(case)[-1]["content"] for case in cases} for cases in SETS.values()]
+    assert not prompts[0] & prompts[1]
 
 
 # The router may not get worse than this. Raise the bar whenever it gets better.
 # Measured on 2026-12-16 with the router of before the tier ladder (keywords, two tiers).
-FEWEST_RIGHT = {"seven tiers": 58, "fast and smart": 147}
-MOST_TOO_SMALL = {"seven tiers": 109, "fast and smart": 68}
+FEWEST_RIGHT = {("cases", "seven tiers"): 58, ("cases", "fast and smart"): 147,
+                ("held out", "seven tiers"): 27, ("held out", "fast and smart"): 88}
+MOST_TOO_SMALL = {("cases", "seven tiers"): 109, ("cases", "fast and smart"): 68,
+                  ("held out", "seven tiers"): 63, ("held out", "fast and smart"): 28}
 
 
-@pytest.mark.parametrize("ladder", LADDERS)
-def test_the_router_doesnt_get_worse(ladder):
-    counts, misses = score(LADDERS[ladder])
-    assert counts["right"] >= FEWEST_RIGHT[ladder] and counts["too small"] <= MOST_TOO_SMALL[ladder], (
-        report() + "\n\n" + "\n".join(misses))
+@pytest.mark.parametrize("cases, ladder", FEWEST_RIGHT, ids=[" ".join(key) for key in FEWEST_RIGHT])
+def test_the_router_doesnt_get_worse(cases, ladder):
+    counts, misses = score(LADDERS[ladder], SETS[cases])
+    assert (counts["right"] >= FEWEST_RIGHT[cases, ladder]
+            and counts["too small"] <= MOST_TOO_SMALL[cases, ladder]), report() + "\n\n" + "\n".join(misses)
