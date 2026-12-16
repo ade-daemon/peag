@@ -275,6 +275,8 @@ def test_an_unreadable_database_doesnt_stop_open_webui(update, tmp_path):
 
 
 CHAT_HEADERS = {"X-PEAG-Chat": "{{CHAT_ID}}", "X-PEAG-User": "{{USER_ID}}"}
+MESSAGE_HEADER = {"X-PEAG-Message": "{{MESSAGE_ID}}"}
+HEADERS = {**CHAT_HEADERS, **MESSAGE_HEADER}
 
 
 @pytest.fixture
@@ -296,20 +298,20 @@ def add_headers(tmp_path):
     return run
 
 
-def test_new_installs_send_the_chat_and_user(add_headers):
+def test_new_installs_send_the_chat_user_and_answer(add_headers):
     env = {e["name"]: e.get("value") for e in POD["containers"][0]["env"]}
     gateway = json.loads(env["OLLAMA_API_CONFIGS"].replace("$(PEAG_WEBUI_KEY)", "k"))["0"]
-    assert gateway == {"key": "k", "headers": CHAT_HEADERS}
+    assert gateway == {"key": "k", "headers": HEADERS}
     add_headers()  # there is no database yet
 
 
 def test_older_installs_send_them_too(add_headers):
-    assert add_headers({"0": {"key": "k"}}) == {"0": {"key": "k", "headers": CHAT_HEADERS}}
+    assert add_headers({"0": {"key": "k"}}) == {"0": {"key": "k", "headers": HEADERS}}
 
 
 def test_headers_an_admin_set_are_kept(add_headers):
     saved = {"0": {"key": "k", "headers": {"X-Team": "a", "X-PEAG-Chat": "none"}}}
-    assert add_headers(saved)["0"]["headers"] == {**CHAT_HEADERS, "X-Team": "a", "X-PEAG-Chat": "none"}
+    assert add_headers(saved)["0"]["headers"] == {**HEADERS, "X-Team": "a", "X-PEAG-Chat": "none"}
 
 
 def test_the_connection_is_updated_only_once(add_headers):
@@ -317,9 +319,17 @@ def test_the_connection_is_updated_only_once(add_headers):
     assert add_headers({"0": {"key": "k"}}) == {"0": {"key": "k"}}  # an admin took them out
 
 
+def test_installs_that_send_the_chat_get_the_answer_id_once(add_headers, tmp_path):
+    """Updated before ratings were counted, and an admin took the chat headers out."""
+    (tmp_path / ".peag-chat-headers").touch()
+    assert add_headers({"0": {"key": "k"}}) == {"0": {"key": "k", "headers": MESSAGE_HEADER}}
+    assert add_headers({"0": {"key": "k"}}) == {"0": {"key": "k"}}
+
+
 def test_a_strange_saved_connection_doesnt_stop_open_webui(add_headers, tmp_path):
     assert add_headers({}) == {}
     (tmp_path / ".peag-chat-headers").unlink()
+    (tmp_path / ".peag-message-header").unlink()
     (tmp_path / "webui.db").write_text("not a database " * 100)
     add_headers()
 

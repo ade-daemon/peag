@@ -4,7 +4,8 @@ Learning, from escalations, which kinds of request a tier answers badly.
 The router (task_intelligence.py) names the kind of each request: "a fact, or a small
 change to a short text", "simple code", "an explanation", ... For each kind and tier
 the gateway counts the answers the tier gave and how many of them were escalated
-(escalation.py), over the last LEARN_DAYS days. Once a tier has answered a kind at
+(escalation.py) or rated down in Open WebUI (ratings.py), over the last LEARN_DAYS
+days. Once a tier has answered a kind at
 least SKIP_AFTER times and at least SKIP_RATE of those answers were escalated,
 peag-auto sends that kind straight to the tier above. It only ever moves a kind up,
 never below what the router judged.
@@ -42,14 +43,19 @@ def _day(offset: int = 0) -> str:
     return time.strftime("%Y%m%d", time.gmtime(time.time() - offset * 86400))
 
 
-def count(kind: str, tier: str, model: str, what: str) -> None:
-    """Add one to the answers ("answered") or escalations ("escalated") of a kind by a tier."""
-    key = DAY_KEY + _day()
+def count(kind: str, tier: str, model: str, what: str, n: int = 1, day: str | None = None) -> str:
+    """
+    Add one (or n) to the answers ("answered") or escalations ("escalated") of a kind by
+    a tier, today or on the day given. Returns the day, to take it back on (n=-1).
+    """
+    day = day or _day()
+    key = DAY_KEY + day
     try:
-        state.redis_client.hincrby(key, "\t".join((kind, tier, model, what)), 1)
+        state.redis_client.hincrby(key, "\t".join((kind, tier, model, what)), n)
         state.redis_client.expire(key, (LEARN_DAYS + 1) * 86400)
     except Exception as e:
         logger.warning(f"Couldn't count for learning: {e}")
+    return day
 
 
 def counts(fresh: bool = False) -> dict[tuple[str, str, str], dict[str, int]]:

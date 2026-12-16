@@ -25,6 +25,7 @@ from learning import count, kind_of, learned_tier
 from tiers import ladder, smallest_running, stand_in, tier_above, tier_for
 from escalation import answered_wrong, recent, record_escalation, remember, reply_problem, who_asks
 import learning
+import ratings
 import calibration
 from sandbox import run_python
 
@@ -122,6 +123,13 @@ def _who(request: Request) -> str:
     )
 
 
+def _answer_id(request: Request) -> str | None:
+    """The id Open WebUI gives the answer it asks for, to match ratings to it (ratings.py)."""
+    if not request.headers.get("x-peag-chat"):
+        return None
+    return request.headers.get("x-peag-message") or None
+
+
 @dataclass(frozen=True)
 class Escalated:
     """A request moved up because an answer was wrong. It may stop smaller models to make room."""
@@ -136,7 +144,7 @@ def _escalate(name: str, level: int, tiers: list, who: str, messages: list) -> t
     wrong = answered_wrong(who, messages)
     if not wrong:
         return name, None
-    failed, reason, kind = wrong
+    failed, reason, kind, answer = wrong
     if reason == "asked again" and level <= 1:
         return name, None  # small talk; any model will do
     chosen = next(t for t in tiers if t.name == name)
@@ -151,7 +159,8 @@ def _escalate(name: str, level: int, tiers: list, who: str, messages: list) -> t
     # Above the tier that answered wrong; higher still if the router or learning says so
     to = chosen if tiers.index(up) < tiers.index(chosen) else up
     failed_model = next(t.model for t in tiers if t.name == failed)
-    record_escalation(messages, failed, to.name, reason, kind, failed_model)
+    counted = ratings.counted_wrong(who, answer)  # not again if it was rated down
+    record_escalation(messages, failed, to.name, reason, kind, failed_model, counted=counted)
     return to.name, Escalated(fallback=failed)
 
 
@@ -232,14 +241,14 @@ async def _send(requested: str, found: tuple[str, str], send, escalated: Escalat
 async def _answer(
     requested: str, found: tuple[str, str], send,
     messages: list | None = None, who: str | None = None, check: bool = False,
-    escalated: Escalated | None = None,
+    escalated: Escalated | None = None, answer_id: str | None = None,
 ):
     """
     Return the reply of the model that _choose_model found (see _send).
 
-    For peag-auto with who, a chat: notes which tier answered it, and with check,
-    when the whole reply comes at once, has the tier above answer again if the reply
-    is no good.
+    For peag-auto with who, a chat: notes which tier answered it (and, for answer_id,
+    Open WebUI's id for the answer, which tier wrote that), and with check, when the
+    whole reply comes at once, has the tier above answer again if the reply is no good.
     """
     auto = _is_auto(requested)
     response, used = await _send(requested, found, send, escalated)
@@ -254,7 +263,9 @@ async def _answer(
         if answered != used:
             await asyncio.to_thread(count, kind, *used, "answered")  # the reply that was no good
         used = answered
-    await asyncio.to_thread(remember, who, messages, used[0], kind)
+    await asyncio.to_thread(remember, who, messages, used[0], kind, answer_id)
+    if answer_id:
+        await asyncio.to_thread(ratings.remember_reply, who, answer_id, used[0], used[1], kind)
     await asyncio.to_thread(count, kind, *used, "answered")
     return response
 
@@ -360,6 +371,33 @@ async def forget_learned():
     except Exception as e:
         raise HTTPException(status_code=503, detail=f"Couldn't forget: Redis isn't answering ({e})")
     return {"forgotten": True}
+
+
+# ── Ratings from Open WebUI (ratings.py) ─────────────────────────────────────
+class Rating(BaseModel):
+    user: str = ""
+    chat: str
+    message: str      # Open WebUI's id for the answer rated
+    rating: int       # -1 down, 1 up, 0 taken away
+    prompt: str | None = None   # the request answered, kept if it counts
+
+
+class RatingsRequest(BaseModel):
+    ratings: list[Rating]
+
+
+@app.post("/v1/ratings")
+async def take_ratings(body: RatingsRequest):
+    """Ratings of peag-auto's answers in Open WebUI, sent by the sidecar in its pod.
+    A rating down counts as an escalation of the tier that wrote the answer."""
+    def take():
+        outcomes: dict[str, int] = {}
+        for r in body.ratings:
+            who = who_asks(None, r.chat, r.user)
+            outcome = ratings.rate(who, r.message, r.rating, r.prompt)
+            outcomes[outcome] = outcomes.get(outcome, 0) + 1
+        return outcomes
+    return await asyncio.to_thread(take)
 
 
 # ── Calibration: the level each tier really answers at (calibration.py) ───────
@@ -480,7 +518,7 @@ async def _chat(requested: str, body: dict, request: Request):
         )
     return await _answer(
         requested, found, lambda *model: _chat_with(*model, requested, body, request),
-        messages, who, check=not body.get("stream"), escalated=escalated,
+        messages, who, check=not body.get("stream"), escalated=escalated, answer_id=_answer_id(request),
     )
 
 
@@ -632,6 +670,7 @@ async def ollama_passthrough(path: str, request: Request):
             return await _answer(
                 requested, found, send_to_tier,
                 messages, who, check=parsed.get("stream") is False, escalated=escalated,
+                answer_id=_answer_id(request),
             )
 
     # No tier has the model, so it is up to the plain Ollama server

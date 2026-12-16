@@ -72,8 +72,8 @@ spec:
             - name: data
               mountPath: /volume
         # Open WebUI also saves the gateway connection on the first start, so add the
-        # chat and user headers (see OLLAMA_API_CONFIGS below) to the saved one on
-        # older installs. Only once: after that the choice is the admin's.
+        # headers (see OLLAMA_API_CONFIGS below) to the saved one on older installs.
+        # Each set only once: after that the choice is the admin's.
         - name: send-chat-ids
           image: ghcr.io/open-webui/open-webui:v0.13.5
           command:
@@ -82,9 +82,14 @@ spec:
             - |
               import json, pathlib, sqlite3
               db = pathlib.Path("/volume/webui.db")
-              done = pathlib.Path("/volume/.peag-chat-headers")
-              headers = {"X-PEAG-Chat": "{{CHAT_ID}}", "X-PEAG-User": "{{USER_ID}}"}
-              if not done.exists():
+              added = [
+                  (".peag-chat-headers", {"X-PEAG-Chat": "{{CHAT_ID}}", "X-PEAG-User": "{{USER_ID}}"}),
+                  (".peag-message-header", {"X-PEAG-Message": "{{MESSAGE_ID}}"}),
+              ]
+              for marker, headers in added:
+                  done = pathlib.Path("/volume/" + marker)
+                  if done.exists():
+                      continue
                   try:
                       if db.exists():
                           with sqlite3.connect(db, timeout=30) as settings:
@@ -123,9 +128,11 @@ spec:
                   key: webui-key
             # The chat and user ids let the gateway tell, without reading anyone's
             # name, that a message is Regenerate or a complaint about the last answer
-            # in this chat, and move it up a tier (gateway/escalation.py).
+            # in this chat, and move it up a tier (gateway/escalation.py). The id of
+            # the answer asked for lets it match ratings to the tier that wrote the
+            # answer (gateway/ratings.py).
             - name: OLLAMA_API_CONFIGS
-              value: '{"0": {"key": "$(PEAG_WEBUI_KEY)", "headers": {"X-PEAG-Chat": "{{CHAT_ID}}", "X-PEAG-User": "{{USER_ID}}"}}}'
+              value: '{"0": {"key": "$(PEAG_WEBUI_KEY)", "headers": {"X-PEAG-Chat": "{{CHAT_ID}}", "X-PEAG-User": "{{USER_ID}}", "X-PEAG-Message": "{{MESSAGE_ID}}"}}}'
             # Signs login sessions. Generated on the first start; kept on the volume so
             # that a restart doesn't log everyone out.
             - name: WEBUI_SECRET_KEY_FILE
@@ -157,6 +164,100 @@ spec:
               path: /health
               port: 8080
             periodSeconds: 5
+          volumeMounts:
+            - name: data
+              mountPath: /app/backend/data
+        # Passes the thumbs up and down people give peag-auto's answers on to the
+        # gateway, which learns from them (gateway/ratings.py). It reads them from
+        # Open WebUI's database: Open WebUI only sends its events to public addresses.
+        # Every rating of the last 14 days is sent again when it starts; the gateway
+        # counts each one only once.
+        - name: send-ratings
+          image: ghcr.io/open-webui/open-webui:v0.13.5
+          command:
+            - python
+            - -u
+            - -c
+            - |
+              import json, os, sqlite3, time, urllib.request
+              DB = "file:/app/backend/data/webui.db?mode=ro"
+              GATEWAY = os.environ["PEAG_GATEWAY"] + "/v1/ratings"
+              KEY = os.environ["PEAG_WEBUI_KEY"]
+              EVERY = float(os.environ.get("PEAG_RATINGS_EVERY", "10"))
+              since = time.time() - 14 * 86400
+              sent = {}  # feedback id -> the rating sent
+              trouble = None
+
+              def say(problem):
+                  global trouble
+                  if problem != trouble:
+                      print(problem or "Sending ratings again", flush=True)
+                  trouble = problem
+
+              def rating_of(row):
+                  feedback_id, user, data, meta, snapshot, updated = row
+                  data, meta = json.loads(data or "{}"), json.loads(meta or "{}")
+                  if not meta.get("chat_id") or not meta.get("message_id"):
+                      return None
+                  try:
+                      value = int(data.get("rating"))
+                  except (TypeError, ValueError):
+                      value = 0
+                  prompt = None
+                  try:  # the request answered: the user's message before the answer
+                      found = json.loads(snapshot or "{}")["chat"]["chat"]["history"]["messages"]
+                      prompt = found[found[meta["message_id"]]["parentId"]]["content"][:1000]
+                  except (KeyError, TypeError, ValueError):
+                      pass
+                  return {"user": user, "chat": meta["chat_id"], "message": meta["message_id"],
+                          "rating": value, "prompt": prompt}
+
+              while True:
+                  try:
+                      with sqlite3.connect(DB, uri=True, timeout=30) as db:
+                          rows = db.execute(
+                              "SELECT id, user_id, data, meta, snapshot, updated_at FROM feedback "
+                              "WHERE type = 'rating' AND updated_at >= ? ORDER BY updated_at LIMIT 500",
+                              (int(since),),
+                          ).fetchall()
+                      ready = []
+                      for row in rows:
+                          rating = rating_of(row)
+                          if rating and sent.get(row[0]) != rating["rating"]:
+                              ready.append((row[0], rating))
+                      if ready:
+                          request = urllib.request.Request(
+                              GATEWAY, method="POST",
+                              data=json.dumps({"ratings": [r for _, r in ready]}).encode(),
+                              headers={"Authorization": "Bearer " + KEY, "Content-Type": "application/json"})
+                          with urllib.request.urlopen(request, timeout=30) as reply:
+                              reply.read()
+                          for feedback_id, rating in ready:
+                              sent[feedback_id] = rating["rating"]
+                      if rows:
+                          since = max(since, rows[-1][5])
+                      if len(sent) > 100000:
+                          sent.clear()  # sending some again does no harm
+                      say(None)
+                  except Exception as e:
+                      # Open WebUI hasn't made its database yet, or the gateway is restarting
+                      say(f"Can't send ratings yet: {e}")
+                  time.sleep(EVERY)
+          env:
+            - name: PEAG_GATEWAY
+              value: http://peag-gateway.ai.svc.cluster.local:8000
+            - name: PEAG_WEBUI_KEY
+              valueFrom:
+                secretKeyRef:
+                  name: peag-auth
+                  key: webui-key
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "32Mi"
+            limits:
+              cpu: "100m"
+              memory: "128Mi"
           volumeMounts:
             - name: data
               mountPath: /app/backend/data

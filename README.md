@@ -184,6 +184,16 @@ peag learned forget   # forget the counts; the router alone decides again
 `peag learned cases` is how the router itself gets better: check each level it suggests,
 add the cases to `tests/routing_cases.yaml`, and change the rules until the tests pass.
 
+A thumbs down in Open WebUI counts too, as an escalation of the tier that wrote the
+answer: people often rate a wrong answer down and move on without asking again. Open
+WebUI tells the gateway the id of each answer it asks for, so a rating is matched to the
+tier that wrote that very answer, even after Regenerate. An answer rated down and
+regenerated, or complained about, counts once. A thumbs down changed to a thumbs up is
+taken back. A small sidecar in the Open WebUI pod reads the ratings from Open WebUI's
+database every 10 seconds and passes them on (Open WebUI only sends its events to
+public addresses); only the rating, the ids and the question answered leave Open WebUI.
+Ratings are counted in `peag_ratings_total`.
+
 ---
 
 ## Architecture
@@ -395,6 +405,7 @@ peag stop                           # Stop PEAG
 | GET | `/v1/tiers` | List the model tiers by level, with each one's model, hardware and state |
 | GET | `/v1/learned` | What `peag-auto` learned: answers and escalations by kind and tier, and the latest escalations |
 | DELETE | `/v1/learned` | Forget what `peag-auto` learned (the escalations are kept) |
+| POST | `/v1/ratings` | Ratings of `peag-auto`'s answers in Open WebUI (sent by its sidecar): a thumbs down counts as an escalation |
 | POST | `/v1/calibrate` | Measure the level of the tiers (`{"tiers": [...], "fresh": false}`), in the background |
 | GET | `/v1/calibrate` | The calibration running or last run: each tier's level, right and asked by level (`?replies=true`: and the tasks failed, with the answers) |
 | DELETE | `/v1/calibrate` | Stop the calibration (what it measured is kept) |
