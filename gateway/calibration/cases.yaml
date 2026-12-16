@@ -449,17 +449,6 @@ cases:
     reference: "80 × 0.75 = 60, 60 × 0.9 = 54, 54 × 1.2 = 64.80.\nAnswer: 64.8"
     wrong: ["35% off 80 is 52, plus 20% is 62.4.\nAnswer: 62.4"]
 
-  - id: paint-tins
-    level: 4
-    prompt: >-
-      A room is 5 m long, 4 m wide and 2.5 m high. Its walls need two coats of paint,
-      except for a door of 2 m² and a window of 1.5 m². One litre of paint covers 10 m²
-      for one coat, and paint is sold only in 2.5-litre tins. How many tins are needed?
-      End with a line "Answer: <number>".
-    check: {number: 4}
-    reference: "Walls: 2 × (5 + 4) × 2.5 - 2 - 1.5 = 41.5 m². Two coats: 83 m², so 8.3 litres, which needs 4 tins.\nAnswer: 4"
-    wrong: ["45 m² × 2 = 90 m², 9 litres.\nAnswer: 9"]
-
   - id: covered-length
     level: 4
     prompt: >-
@@ -493,77 +482,6 @@ cases:
         def covered(intervals):
             return sum(e - s for s, e in intervals)
         ```
-
-  - id: balanced-with-quotes
-    level: 4
-    prompt: >-
-      Write a Python function is_balanced(s) that returns True if every (, [, { and < in s
-      is closed by its matching bracket in the right order, and False otherwise. Other
-      characters don't matter, and neither does anything between a pair of double quotes
-      ("), which are never nested. An unclosed double quote makes the text unbalanced.
-    check:
-      python: |
-        assert is_balanced('f(a[1], {"x": "<("})') is True
-        assert is_balanced("<a>(b)") is True
-        assert is_balanced("([)]") is False
-        assert is_balanced('("unclosed)') is False
-        assert is_balanced('")"') is True
-        assert is_balanced("<<>") is False
-        assert is_balanced("") is True
-    reference: |
-      ```python
-      def is_balanced(s):
-          pairs = {")": "(", "]": "[", "}": "{", ">": "<"}
-          stack, quoted = [], False
-          for c in s:
-              if c == '"':
-                  quoted = not quoted
-              elif quoted:
-                  continue
-              elif c in "([{<":
-                  stack.append(c)
-              elif c in pairs:
-                  if not stack or stack.pop() != pairs[c]:
-                      return False
-          return not stack and not quoted
-      ```
-
-  - id: compare-versions
-    level: 4
-    prompt: >-
-      Write a Python function compare_versions(a, b) for version strings like "1.10.0",
-      "v2.1" or "1.4.0-beta". Return -1 if a is older, 1 if it is newer and 0 if they are
-      the same. A leading "v" is ignored, numbers are compared as numbers, missing numbers
-      count as 0 ("1.2" equals "1.2.0"), and a version with a "-" suffix comes before the
-      same version without one; two suffixes are compared alphabetically.
-    check:
-      python: |
-        assert compare_versions("1.10.0", "1.9.9") == 1
-        assert compare_versions("v2.1", "2.1.0") == 0
-        assert compare_versions("1.2", "1.10") == -1
-        assert compare_versions("1.4.0-beta", "1.4.0") == -1
-        assert compare_versions("1.4.0", "1.4.0-rc1") == 1
-        assert compare_versions("1.4.0-alpha", "1.4.0-beta") == -1
-        assert compare_versions("3", "3.0.0") == 0
-    reference: |
-      ```python
-      def compare_versions(a, b):
-          def key(v):
-              v = v.lstrip("v")
-              numbers, _, suffix = v.partition("-")
-              parts = [int(p) for p in numbers.split(".")]
-              while parts and parts[-1] == 0:
-                  parts.pop()
-              return parts, suffix
-          (na, sa), (nb, sb) = key(a), key(b)
-          if na != nb:
-              return -1 if na < nb else 1
-          if sa == sb:
-              return 0
-          if not sa or not sb:
-              return -1 if sa else 1
-          return -1 if sa < sb else 1
-      ```
 
   - id: fix-second-largest
     level: 4
@@ -668,44 +586,6 @@ cases:
           return flat
       ```
 
-  - id: wrap-text
-    level: 4
-    prompt: >-
-      Write a Python function wrap(text, width) that splits text into lines of at most
-      width characters, breaking only between words (runs of spaces count as one) and
-      putting as many words on each line as fit. A word longer than width is cut into
-      pieces of width characters. Return the list of lines.
-    check:
-      python: |
-        assert wrap("the quick brown fox jumps", 10) == ["the quick", "brown fox", "jumps"]
-        assert wrap("a  b   c", 3) == ["a b", "c"]
-        assert wrap("abcdefghij xy", 4) == ["abcd", "efgh", "ij", "xy"]
-        assert wrap("", 5) == []
-        assert wrap("exactly ten", 11) == ["exactly ten"]
-    reference: |
-      ```python
-      def wrap(text, width):
-          lines, line = [], ""
-          for word in text.split():
-              while len(word) > width:
-                  if line:
-                      lines.append(line)
-                      line = ""
-                  lines.append(word[:width])
-                  word = word[width:]
-              if not word:
-                  continue
-              if line and len(line) + 1 + len(word) <= width:
-                  line += " " + word
-              else:
-                  if line:
-                      lines.append(line)
-                  line = word
-          if line:
-              lines.append(line)
-          return lines
-      ```
-
   - id: csv-top-region
     level: 4
     prompt: |
@@ -755,7 +635,289 @@ cases:
           return [w for w, _ in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:n]]
       ```
 
+  - id: debug-average-spend
+    level: 4
+    prompt: |
+      My function crashes. Fix it so that customers with no orders get 0, and keep its name.
+
+      ```python
+      def average_spend(customers, orders):
+          """customers: a list of names. orders: a list of (name, amount) pairs.
+          Returns each customer's average order amount."""
+          totals, counts = {}, {}
+          for name, amount in orders:
+              totals[name] += amount
+              counts[name] += 1
+          return {name: totals[name] / counts[name] for name in customers}
+      ```
+
+      ```
+      Traceback (most recent call last):
+        File "shop.py", line 12, in <module>
+          print(average_spend(["Ana", "Ben"], [("Ana", 10), ("Ana", 20)]))
+        File "shop.py", line 6, in average_spend
+          totals[name] += amount
+      KeyError: 'Ana'
+      ```
+    check:
+      python: |
+        assert average_spend(["Ana", "Ben"], [("Ana", 10), ("Ana", 20)]) == {"Ana": 15, "Ben": 0}
+        assert average_spend(["Ana", "Ben"], [("Ben", 5), ("Ana", 3), ("Ben", 7)]) == {"Ana": 3, "Ben": 6}
+        assert average_spend(["Cy"], []) == {"Cy": 0}
+    reference: |
+      ```python
+      def average_spend(customers, orders):
+          totals, counts = {}, {}
+          for name, amount in orders:
+              totals[name] = totals.get(name, 0) + amount
+              counts[name] = counts.get(name, 0) + 1
+          return {name: totals[name] / counts[name] if counts.get(name) else 0 for name in customers}
+      ```
+    wrong:
+      - |
+        ```python
+        from collections import defaultdict
+
+        def average_spend(customers, orders):
+            totals, counts = defaultdict(int), defaultdict(int)
+            for name, amount in orders:
+                totals[name] += amount
+                counts[name] += 1
+            return {name: totals[name] / counts[name] for name in customers}
+        ```
+
+  - id: csv-column-averages
+    level: 4
+    prompt: >-
+      Write a Python function column_averages(text) that takes the text of a CSV file with
+      a header row and returns a dict with the average of each column that has numbers in
+      it, skipping empty cells.
+    check:
+      python: |
+        text = "name,age,score\nAna,30,\nBen,,80.5\nCal,40,90.5\n"
+        assert column_averages(text) == {"age": 35, "score": 85.5}
+        assert column_averages("city,people\nAccra,10\nLagos,20\n") == {"people": 15}
+    reference: |
+      ```python
+      import csv
+      import io
+
+      def column_averages(text):
+          values = {}
+          for row in csv.DictReader(io.StringIO(text)):
+              for column, cell in row.items():
+                  try:
+                      values.setdefault(column, []).append(float(cell))
+                  except (TypeError, ValueError):
+                      pass
+          return {column: sum(v) / len(v) for column, v in values.items() if v}
+      ```
+    wrong:
+      - |
+        ```python
+        import csv
+        import io
+
+        def column_averages(text):
+            rows = list(csv.DictReader(io.StringIO(text)))
+            averages = {}
+            for column in rows[0]:
+                try:
+                    averages[column] = sum(float(r[column] or 0) for r in rows) / len(rows)
+                except ValueError:
+                    pass
+            return averages
+        ```
+
+  - id: sql-top-customers-2025
+    level: 4
+    prompt: >-
+      Write an SQL query (SQLite) for the top 3 customers by total order value in 2025,
+      returning each one's name and total, largest first, and nothing else. Tables:
+      customers(id, name) and orders(id, customer_id, total, created_at), where created_at
+      is text such as '2025-03-02'.
+    check:
+      sql:
+        setup: |
+          CREATE TABLE customers (id INTEGER, name TEXT);
+          CREATE TABLE orders (id INTEGER, customer_id INTEGER, total INTEGER, created_at TEXT);
+          INSERT INTO customers VALUES (1, 'Ade'), (2, 'Bea'), (3, 'Chi'), (4, 'Dee'), (5, 'Eko');
+          INSERT INTO orders VALUES (1, 1, 100, '2025-01-10'), (2, 1, 50, '2024-12-31'),
+            (3, 2, 80, '2025-03-02'), (4, 2, 90, '2025-07-19'), (5, 3, 120, '2025-11-30'),
+            (6, 4, 60, '2025-02-14'), (7, 4, 30, '2026-01-01'), (8, 5, 200, '2024-06-01'),
+            (9, 3, 10, '2025-05-05');
+        rows: [[Bea, 170], [Chi, 130], [Ade, 100]]
+        ordered: true
+    reference: |
+      ```sql
+      SELECT c.name, SUM(o.total) AS total
+      FROM customers c JOIN orders o ON o.customer_id = c.id
+      WHERE o.created_at >= '2025-01-01' AND o.created_at < '2026-01-01'
+      GROUP BY c.id, c.name
+      ORDER BY total DESC
+      LIMIT 3;
+      ```
+    wrong:
+      - |
+        ```sql
+        SELECT c.name, SUM(o.total) AS total
+        FROM customers c JOIN orders o ON o.customer_id = c.id
+        GROUP BY c.id ORDER BY total DESC LIMIT 3;
+        ```
+
+  - id: van-catches-lorry
+    level: 4
+    prompt: >-
+      A lorry leaves a depot at 2:00 pm driving at 50 km/h. A van leaves the same depot at
+      3:30 pm on the same road, in the same direction, at 75 km/h. How many minutes after
+      the van sets off does it catch up with the lorry? End with a line "Answer: <number>".
+    check: {number: 180}
+    reference: "By 3:30 the lorry is 75 km ahead. The van gains 25 km each hour, so it takes 3 hours.\nAnswer: 180"
+    wrong: ["The van is 25 km/h faster, so it catches up in 90 minutes.\nAnswer: 90"]
+
+  - id: invoice-json
+    level: 4
+    prompt: |
+      Extract this invoice as JSON with the keys invoice (its number, as a number),
+      customer, and items: a list with each line's item and amount (the quantity times
+      the unit price).
+
+      INVOICE #5182, 9 April 2026. Bill to: Mensah Farms Ltd. 3 x fence post @ 12.00,
+      2 x gate hinge @ 4.50, 1 x delivery @ 20.00. Total due: 65.00
+    check:
+      json: {invoice: 5182, items: [{amount: 36}, {amount: 9}, {amount: 20}]}
+      must: ['Mensah Farms']
+    reference: |
+      ```json
+      {"invoice": 5182, "customer": "Mensah Farms Ltd", "items": [
+        {"item": "fence post", "amount": 36.00},
+        {"item": "gate hinge", "amount": 9.00},
+        {"item": "delivery", "amount": 20.00}]}
+      ```
+    wrong:
+      - '{"invoice": 5182, "customer": "Mensah Farms Ltd", "items": [{"item": "fence post", "amount": 12.00}, {"item": "gate hinge", "amount": 4.50}, {"item": "delivery", "amount": 20.00}]}'
+
   # ── Level 5: harder code, logic puzzles, multi-step reasoning ──────────────
+  - id: paint-tins
+    level: 5
+    prompt: >-
+      A room is 5 m long, 4 m wide and 2.5 m high. Its walls need two coats of paint,
+      except for a door of 2 m² and a window of 1.5 m². One litre of paint covers 10 m²
+      for one coat, and paint is sold only in 2.5-litre tins. How many tins are needed?
+      End with a line "Answer: <number>".
+    check: {number: 4}
+    reference: "Walls: 2 × (5 + 4) × 2.5 - 2 - 1.5 = 41.5 m². Two coats: 83 m², so 8.3 litres, which needs 4 tins.\nAnswer: 4"
+    wrong: ["45 m² × 2 = 90 m², 9 litres.\nAnswer: 9"]
+
+  - id: balanced-with-quotes
+    level: 5
+    prompt: >-
+      Write a Python function is_balanced(s) that returns True if every (, [, { and < in s
+      is closed by its matching bracket in the right order, and False otherwise. Other
+      characters don't matter, and neither does anything between a pair of double quotes
+      ("), which are never nested. An unclosed double quote makes the text unbalanced.
+    check:
+      python: |
+        assert is_balanced('f(a[1], {"x": "<("})') is True
+        assert is_balanced("<a>(b)") is True
+        assert is_balanced("([)]") is False
+        assert is_balanced('("unclosed)') is False
+        assert is_balanced('")"') is True
+        assert is_balanced("<<>") is False
+        assert is_balanced("") is True
+    reference: |
+      ```python
+      def is_balanced(s):
+          pairs = {")": "(", "]": "[", "}": "{", ">": "<"}
+          stack, quoted = [], False
+          for c in s:
+              if c == '"':
+                  quoted = not quoted
+              elif quoted:
+                  continue
+              elif c in "([{<":
+                  stack.append(c)
+              elif c in pairs:
+                  if not stack or stack.pop() != pairs[c]:
+                      return False
+          return not stack and not quoted
+      ```
+
+  - id: compare-versions
+    level: 5
+    prompt: >-
+      Write a Python function compare_versions(a, b) for version strings like "1.10.0",
+      "v2.1" or "1.4.0-beta". Return -1 if a is older, 1 if it is newer and 0 if they are
+      the same. A leading "v" is ignored, numbers are compared as numbers, missing numbers
+      count as 0 ("1.2" equals "1.2.0"), and a version with a "-" suffix comes before the
+      same version without one; two suffixes are compared alphabetically.
+    check:
+      python: |
+        assert compare_versions("1.10.0", "1.9.9") == 1
+        assert compare_versions("v2.1", "2.1.0") == 0
+        assert compare_versions("1.2", "1.10") == -1
+        assert compare_versions("1.4.0-beta", "1.4.0") == -1
+        assert compare_versions("1.4.0", "1.4.0-rc1") == 1
+        assert compare_versions("1.4.0-alpha", "1.4.0-beta") == -1
+        assert compare_versions("3", "3.0.0") == 0
+    reference: |
+      ```python
+      def compare_versions(a, b):
+          def key(v):
+              v = v.lstrip("v")
+              numbers, _, suffix = v.partition("-")
+              parts = [int(p) for p in numbers.split(".")]
+              while parts and parts[-1] == 0:
+                  parts.pop()
+              return parts, suffix
+          (na, sa), (nb, sb) = key(a), key(b)
+          if na != nb:
+              return -1 if na < nb else 1
+          if sa == sb:
+              return 0
+          if not sa or not sb:
+              return -1 if sa else 1
+          return -1 if sa < sb else 1
+      ```
+
+  - id: wrap-text
+    level: 5
+    prompt: >-
+      Write a Python function wrap(text, width) that splits text into lines of at most
+      width characters, breaking only between words (runs of spaces count as one) and
+      putting as many words on each line as fit. A word longer than width is cut into
+      pieces of width characters. Return the list of lines.
+    check:
+      python: |
+        assert wrap("the quick brown fox jumps", 10) == ["the quick", "brown fox", "jumps"]
+        assert wrap("a  b   c", 3) == ["a b", "c"]
+        assert wrap("abcdefghij xy", 4) == ["abcd", "efgh", "ij", "xy"]
+        assert wrap("", 5) == []
+        assert wrap("exactly ten", 11) == ["exactly ten"]
+    reference: |
+      ```python
+      def wrap(text, width):
+          lines, line = [], ""
+          for word in text.split():
+              while len(word) > width:
+                  if line:
+                      lines.append(line)
+                      line = ""
+                  lines.append(word[:width])
+                  word = word[width:]
+              if not word:
+                  continue
+              if line and len(line) + 1 + len(word) <= width:
+                  line += " " + word
+              else:
+                  if line:
+                      lines.append(line)
+                  line = word
+          if line:
+              lines.append(line)
+          return lines
+      ```
+
   - id: rate-limiter
     level: 5
     prompt: >-

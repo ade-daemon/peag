@@ -124,8 +124,8 @@ When a tier hasn't the memory to start, the nearest tier that is running answers
 instead: the nearest above it, or else the nearest below.
 
 A level given to a model is a guess until it is measured. `peag calibrate` measures it on
-this machine: each tier answers a test set that grades itself (92 tasks in
-`gateway/calibration/cases.yaml`, 8 to 15 at each level: instructions, facts, code that
+this machine: each tier answers a test set that grades itself (97 tasks in
+`gateway/calibration/cases.yaml`, 8 to 18 at each level: instructions, facts, code that
 is run against tests in the sandbox, SQL, word problems and puzzles with one right
 answer), level by level from 1. A tier's level is the highest at which it gets 4 in 5
 right, along with every level below. A level stops being asked once it is passed or
