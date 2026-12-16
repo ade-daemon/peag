@@ -133,7 +133,11 @@ When it judges too low, the answer moves up the ladder. Press **Regenerate** in 
 WebUI, or say the answer was wrong ("that's wrong", "it doesn't work", "try again"),
 and the tier above the one that answered takes over. A reply that isn't streamed and
 comes back empty or stuck in a loop is answered again by the tier above before the
-client sees it. Open WebUI sends the chat and user ids with each request, so one
+client sees it. If the tier above hasn't the memory to start, the smaller tiers that
+no request is using are stopped to make room for it; one that is still answering
+someone is left alone, and the running tier answers instead. Only a wrong answer stops
+models this way: for a first answer, waiting for a bigger model to start isn't worth
+it. Open WebUI sends the chat and user ids with each request, so one
 person's Regenerate never affects anyone else's chats; other clients are told apart by
 their API key. Each escalation is logged, counted in `peag_escalations_total` and kept
 in Redis (`peag:escalations`, the newest 1000).

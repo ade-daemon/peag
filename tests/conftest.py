@@ -73,6 +73,8 @@ class FakeCluster:
         self.created = []           # every deployment ever created, in order
         self.checks_until_ready = 1  # how often the gateway finds a new model still starting
         self.unschedulable = None   # the scheduler's message, if it can't place new pods
+        self.room_for_one = False   # only one model fits; tiers that don't fit even alone:
+        self.never_fits = set()
         self.down = False           # the API server doesn't answer
 
     # What tests do to the cluster
@@ -103,6 +105,15 @@ class FakeCluster:
         deployment.checks = checks
         self.deployments[deployment.metadata.name] = deployment
 
+    def cant_place(self, name):
+        """The scheduler's message if the deployment's pod can't be placed, else None."""
+        if self.unschedulable:
+            return self.unschedulable
+        others = [d for d in self.deployments if d != name]
+        if name.removeprefix("peag-") in self.never_fits or (self.room_for_one and others):
+            return "0/1 nodes are available: 1 Insufficient memory."
+        return None
+
     def _answer(self):
         if self.down:
             raise ApiException(status=503, reason="the API server is down")
@@ -129,7 +140,7 @@ class FakeCluster:
         elif deployment.metadata.deletion_timestamp:
             del self.deployments[name]
             raise ApiException(status=404)
-        elif not self.unschedulable:
+        elif not self.cant_place(name):
             deployment.status.ready_replicas = 1
         return deployment
 
@@ -160,10 +171,10 @@ class FakeCluster:
         if not deployment:
             return k8s.V1PodList(items=[])
         scheduled = k8s.V1PodCondition(type="PodScheduled", status="True")
-        if self.unschedulable:
+        if self.cant_place(deployment.metadata.name):
             scheduled = k8s.V1PodCondition(
                 type="PodScheduled", status="False", reason="Unschedulable",
-                message=self.unschedulable,
+                message=self.cant_place(deployment.metadata.name),
                 last_transition_time=datetime.now(timezone.utc) - timedelta(minutes=1),
             )
         return k8s.V1PodList(items=[k8s.V1Pod(
@@ -254,6 +265,8 @@ def cluster(monkeypatch, redis):
     for api in ("AppsV1Api", "CoreV1Api", "CustomObjectsApi"):
         monkeypatch.setattr(k8s, api, lambda: api_server)
     monkeypatch.setattr(scheduler, "_last_failure", {})
+    monkeypatch.setattr(scheduler, "_room_in_vain", {})
+    monkeypatch.setattr(scheduler, "_in_use", scheduler.Counter())
     return fake
 
 

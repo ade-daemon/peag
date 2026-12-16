@@ -6,7 +6,7 @@ from contextlib import asynccontextmanager
 
 import httpx
 
-from scheduler import restart_if_stopped, was_stopped
+from scheduler import restart_if_stopped, using, was_stopped
 from state import update_last_request
 
 logger = logging.getLogger(__name__)
@@ -55,7 +55,8 @@ class _ModelTransport(httpx.AsyncHTTPTransport):
 async def model_client(model_name: str | None):
     """
     An httpx client for requests to a model. While it is open the model counts as
-    in use, so the idle watcher doesn't stop it in the middle of a long reply.
+    in use, so neither the idle watcher nor an escalation (make_room_for) stops it
+    in the middle of a long reply.
     If the model turns out not to be running, it is started again.
     Pass None for the plain Ollama server, which is never scaled down.
     """
@@ -63,8 +64,9 @@ async def model_client(model_name: str | None):
     try:
         timeout = httpx.Timeout(REPLY_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS)
         transport = _ModelTransport(model_name) if model_name else None
-        async with httpx.AsyncClient(timeout=timeout, transport=transport) as http:
-            yield http
+        with using(model_name):
+            async with httpx.AsyncClient(timeout=timeout, transport=transport) as http:
+                yield http
     finally:
         if keep_in_use:
             keep_in_use.cancel()

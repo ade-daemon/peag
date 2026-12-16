@@ -3,6 +3,7 @@ import logging
 import json
 import time
 from contextlib import AsyncExitStack
+from dataclasses import dataclass
 import httpx
 from fastapi import FastAPI, Request, HTTPException
 from fastapi.exception_handlers import http_exception_handler
@@ -16,7 +17,8 @@ from state import (
 from model_client import REPLY_TIMEOUT_SECONDS, model_client
 from scheduler import (
     UNSCHEDULABLE_GRACE_SECONDS, ModelDoesntFit, ModelUnavailable, backend_model, check_startup,
-    didnt_fit_recently, ensure_warm, find_model, list_model_configs, running_instead, spin_up, wait_until_warm, _get_model_config
+    didnt_fit_recently, ensure_warm, find_model, list_model_configs, make_room_for, room_in_vain,
+    running_instead, spin_up, using, wait_until_warm, _get_model_config
 )
 from task_intelligence import extract_prompt, is_chat_housekeeping, level_for
 from tiers import ladder, smallest_running, stand_in, tier_above, tier_for
@@ -116,39 +118,51 @@ def _who(request: Request) -> str:
     )
 
 
-def _escalate(name: str, level: int, tiers: list, who: str, messages: list) -> str:
+@dataclass(frozen=True)
+class Escalated:
+    """A request moved up because an answer was wrong. It may stop smaller models to make room."""
+    fallback: str  # the tier that answers if even that leaves no room
+
+
+def _escalate(name: str, level: int, tiers: list, who: str, messages: list) -> tuple[str, Escalated | None]:
     """
     The tier above the one that answered before, if this request says that answer
-    was wrong and the router didn't pick a higher tier anyway; otherwise name.
+    was wrong and the router didn't pick a higher tier anyway. Otherwise (name, None).
     """
     wrong = answered_wrong(who, messages)
     if not wrong:
-        return name
+        return name, None
     failed, reason = wrong
     if reason == "asked again" and level <= 1:
-        return name  # small talk; any model will do
+        return name, None  # small talk; any model will do
     chosen = next(t for t in tiers if t.name == name)
     up = tier_above(failed, tiers)
     if not up:
         # Still the highest tier, not back down to the router's choice
         top = next((t for t in tiers if t.name == failed), chosen)
         logger.info(f"{AUTO_MODEL}: {reason}, but {failed} is the highest tier")
-        return top.name if tiers.index(top) > tiers.index(chosen) else name
+        if tiers.index(top) <= tiers.index(chosen):
+            return name, None
+        return top.name, Escalated(fallback=name)
     if tiers.index(up) <= tiers.index(chosen):
-        return name
+        return name, None
     record_escalation(messages, level, failed, up.name, reason)
-    return up.name
+    return up.name, Escalated(fallback=failed)
 
 
-def _choose_model(name: str, messages: list, who: str | None = None) -> tuple[str, str] | None:
+def _choose_model(
+    name: str, messages: list, who: str | None = None,
+) -> tuple[tuple[str, str] | None, Escalated | None]:
     """
-    The ModelConfig for a requested model and the Ollama model it runs, or None.
+    The ModelConfig for a requested model and the Ollama model it runs, or None; and
+    whether peag-auto moved the request up because an answer was wrong.
     who, for a chat, lets peag-auto move up a tier when an answer was wrong.
     """
+    escalated = None
     if _is_auto(name):
         tiers = ladder(list_model_configs())
         if not tiers:
-            return None
+            return None, None
         if is_chat_housekeeping(extract_prompt(messages) or ""):
             # Any model can do these, so don't start a second one just for them
             name = (smallest_running(tiers) or tiers[0]).name
@@ -158,39 +172,68 @@ def _choose_model(name: str, messages: list, who: str | None = None) -> tuple[st
             name = tier_for(level, tiers).name
             logger.info(f"{AUTO_MODEL}: level {level} → {name}")
             if who is not None:
-                name = _escalate(name, level, tiers, who, messages)
-            # Finding out again that it doesn't fit would take 10 seconds for every prompt
-            if get_state(name) == ModelState.COLD and didnt_fit_recently(name):
+                name, escalated = _escalate(name, level, tiers, who, messages)
+            # Finding out again that it doesn't fit would take 10 seconds for every
+            # prompt. A request moved up makes room instead (_send).
+            if not escalated and get_state(name) == ModelState.COLD and didnt_fit_recently(name):
                 other = stand_in(name, tiers)
                 if other:
                     logger.info(f"{AUTO_MODEL}: no room for {name} → {other}")
                     name = other
-    return find_model(name)
+    return find_model(name), escalated
+
+
+async def _send(requested: str, found: tuple[str, str], send, escalated: Escalated | None = None):
+    """
+    Return send(*found), the reply of the model that _choose_model found, and the tier
+    that gave it. If there is no room for a model that PEAG picked itself, the one that
+    is already running answers instead. Someone who asked for a model by name gets
+    the error.
+
+    For a request moved up because an answer was wrong, the smaller tiers that no
+    request is using are stopped to make room, and if even that isn't enough, the
+    escalation's fallback answers.
+    """
+    tier = found[0]
+    if escalated and get_state(tier) == ModelState.COLD and didnt_fit_recently(tier):
+        await make_room_for(tier)  # no need to find out again that it doesn't fit
+    try:
+        with using(tier):
+            return await send(*found), tier
+    except ModelDoesntFit:
+        if not _is_auto(requested):
+            raise
+        other = None
+        if escalated and await make_room_for(tier):
+            try:
+                with using(tier):
+                    return await send(*found), tier
+            except ModelDoesntFit:
+                room_in_vain(tier)
+                other = escalated.fallback
+        other = other or await asyncio.to_thread(running_instead, tier)
+        found_other = await asyncio.to_thread(find_model, other) if other else None
+        if not found_other:
+            raise
+        logger.info(f"{AUTO_MODEL}: no room for {tier} → {other}")
+        with using(other):
+            return await send(*found_other), other
 
 
 async def _answer(
     requested: str, found: tuple[str, str], send,
     messages: list | None = None, who: str | None = None, check: bool = False,
+    escalated: Escalated | None = None,
 ):
     """
-    Return send(*found), the reply of the model that _choose_model found. If there is
-    no room for a model that PEAG picked itself, the one that is already running
-    answers instead. Someone who asked for a model by name gets the error.
+    Return the reply of the model that _choose_model found (see _send).
 
     For peag-auto with who, a chat: notes which tier answered it, and with check,
     when the whole reply comes at once, has the tier above answer again if the reply
     is no good.
     """
     auto = _is_auto(requested)
-    try:
-        response, used = await send(*found), found[0]
-    except ModelDoesntFit:
-        other = await asyncio.to_thread(running_instead, found[0]) if auto else None
-        found_other = await asyncio.to_thread(find_model, other) if other else None
-        if not found_other:
-            raise
-        logger.info(f"{AUTO_MODEL}: no room for {found[0]} → {other}")
-        response, used = await send(*found_other), other
+    response, used = await _send(requested, found, send, escalated)
 
     if not auto or who is None or not messages or response.status_code != 200:
         return response
@@ -221,20 +264,19 @@ async def _answer_again_if_no_good(response: "_RelayResponse", used: str, send, 
     if not up:
         logger.info(f"{AUTO_MODEL}: the reply of {used} is no good ({problem}), and it is the highest tier")
         return kept, used
-    if get_state(up.name) == ModelState.COLD and didnt_fit_recently(up.name):
-        logger.info(f"{AUTO_MODEL}: the reply of {used} is no good ({problem}), but there is no room for {up.name}")
-        return kept, used
     found_up = await asyncio.to_thread(find_model, up.name)
     if not found_up:
         return kept, used
 
     record_escalation(messages, level_for(messages), used, up.name, problem)
     try:
-        again = await send(*found_up)
+        again, answered = await _send(AUTO_MODEL, found_up, send, Escalated(fallback=used))
     except ModelUnavailable as e:
         logger.info(f"{AUTO_MODEL}: {up.name} can't answer instead ({e}); giving the reply of {used}")
         return kept, used
-    if not isinstance(again, _RelayResponse) or again.status_code != 200:
+    if answered != up.name or not isinstance(again, _RelayResponse) or again.status_code != 200:
+        if isinstance(again, _RelayResponse):
+            await again.read_all()  # closes the connection
         return kept, used
     body = await again.read_all()
     return Response(content=body, status_code=200, media_type=again.media_type), up.name
@@ -309,7 +351,7 @@ async def chat_completions(request: Request):
 async def _chat(requested: str, body: dict, request: Request):
     messages = body.get("messages") or []
     who = _who(request)
-    found = await asyncio.to_thread(_choose_model, requested, messages, who)
+    found, escalated = await asyncio.to_thread(_choose_model, requested, messages, who)
     if not found:
         available = ", ".join(await asyncio.to_thread(_openai_model_ids))
         raise HTTPException(
@@ -318,7 +360,7 @@ async def _chat(requested: str, body: dict, request: Request):
         )
     return await _answer(
         requested, found, lambda *model: _chat_with(*model, requested, body, request),
-        messages, who, check=not body.get("stream"),
+        messages, who, check=not body.get("stream"), escalated=escalated,
     )
 
 
@@ -465,11 +507,11 @@ async def ollama_passthrough(path: str, request: Request):
     if requested:
         messages = parsed.get("messages") or []
         who = _who(request) if path == "chat" else None
-        found = await asyncio.to_thread(_choose_model, requested, messages, who)
+        found, escalated = await asyncio.to_thread(_choose_model, requested, messages, who)
         if found:
             return await _answer(
                 requested, found, send_to_tier,
-                messages, who, check=parsed.get("stream") is False,
+                messages, who, check=parsed.get("stream") is False, escalated=escalated,
             )
 
     # No tier has the model, so it is up to the plain Ollama server
@@ -581,21 +623,22 @@ async def _stream_when_ready(model_name: str, body: dict, request: Request, time
 
     async def stream_response():
         try:
-            while not await check_startup(model_name):
-                if time.monotonic() - start > timeout:
-                    raise ModelUnavailable(
-                        f"Model '{model_name}' did not become ready in time. Try again shortly."
-                    )
-                yield f": {model_name} is starting\n\n"
-                await asyncio.sleep(3)
+            with using(model_name):  # waiting for it counts as using it
+                while not await check_startup(model_name):
+                    if time.monotonic() - start > timeout:
+                        raise ModelUnavailable(
+                            f"Model '{model_name}' did not become ready in time. Try again shortly."
+                        )
+                    yield f": {model_name} is starting\n\n"
+                    await asyncio.sleep(3)
 
-            async with model_client(model_name) as http:
-                async with http.stream("POST", target, json=body) as resp:
-                    if resp.status_code != 200:
-                        reason = (await resp.aread()).decode(errors="replace")[:500]
-                        raise ModelUnavailable(f"Model '{model_name}' returned an error: {reason}")
-                    async for chunk in resp.aiter_bytes():
-                        yield chunk
+                async with model_client(model_name) as http:
+                    async with http.stream("POST", target, json=body) as resp:
+                        if resp.status_code != 200:
+                            reason = (await resp.aread()).decode(errors="replace")[:500]
+                            raise ModelUnavailable(f"Model '{model_name}' returned an error: {reason}")
+                        async for chunk in resp.aiter_bytes():
+                            yield chunk
         except (ModelUnavailable, httpx.HTTPError) as e:
             # Too late for a status code; this is how OpenAI reports errors mid-stream
             message = str(e) or f"Lost the connection to model '{model_name}'."

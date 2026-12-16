@@ -2,6 +2,8 @@ import logging
 import asyncio
 import os
 import time
+from collections import Counter
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from kubernetes import client, config
 from kubernetes.client.rest import ApiException
@@ -29,6 +31,31 @@ class ModelDoesntFit(ModelUnavailable):
 # model name → (time, reason) of its last failed start, so that every request
 # waiting on it reports the reason, not only the one that removed the pod
 _last_failure: dict[str, tuple[float, ModelUnavailable]] = {}
+
+# The requests using each tier at the moment, or waiting for it to start. Counted in
+# this process, which is enough because the gateway runs as one replica.
+_in_use: Counter = Counter()
+# tier → when stopping the tiers below it didn't make room for it after all
+_room_in_vain: dict[str, float] = {}
+ROOM_IN_VAIN_SECONDS = 600
+
+
+@contextmanager
+def using(model_name: str | None):
+    """Count the model as in use for as long as this lasts, so it isn't stopped to make room."""
+    if model_name:
+        _in_use[model_name] += 1
+    try:
+        yield
+    finally:
+        if model_name:
+            _in_use[model_name] -= 1
+            if _in_use[model_name] <= 0:
+                del _in_use[model_name]
+
+
+def in_use(model_name: str) -> bool:
+    return _in_use[model_name] > 0
 
 
 def _load_kube_config():
@@ -574,7 +601,62 @@ async def ensure_warm(model_name: str) -> None:
     state = get_state(model_name)
     if state == ModelState.WARM:
         return
-    if state == ModelState.COLD and not await spin_up(model_name):
-        raise ModelUnavailable(f"Model '{model_name}' could not be started. See the gateway logs.")
-    if not await wait_until_warm(model_name):
-        raise ModelUnavailable(f"Model '{model_name}' did not become ready in time. Try again shortly.")
+    with using(model_name):
+        if state == ModelState.COLD and not await spin_up(model_name):
+            raise ModelUnavailable(f"Model '{model_name}' could not be started. See the gateway logs.")
+        if not await wait_until_warm(model_name):
+            raise ModelUnavailable(f"Model '{model_name}' did not become ready in time. Try again shortly.")
+
+
+async def make_room_for(tier: str) -> bool:
+    """
+    Stop the running tiers below this one that no request is using, and wait until
+    they are gone, so that this one has the memory to start. For a request that was
+    moved up because a smaller model's answer was wrong. Returns True if any stopped.
+    """
+    failed_at = _room_in_vain.get(tier)
+    if failed_at and time.monotonic() - failed_at < ROOM_IN_VAIN_SECONDS:
+        return False
+    try:
+        tiers = await asyncio.to_thread(lambda: ladder(list_model_configs()))
+    except ModelUnavailable:
+        return False
+    me = next((t for t in tiers if t.name == tier), None)
+    if not me:
+        return False
+    idle = [
+        t.name for t in tiers
+        if t.level < me.level and get_state(t.name) != ModelState.COLD and not in_use(t.name)
+    ]
+    for name in idle:
+        logger.info(f"Stopping {name}, which no request is using, to make room for {tier}")
+        await scale_to_zero(name)
+    for name in idle:
+        await _wait_until_gone(name)
+    if idle:
+        _last_failure.pop(tier, None)
+    return bool(idle)
+
+
+def room_in_vain(tier: str) -> None:
+    """Note that the tier didn't fit even after the tiers below it were stopped."""
+    logger.warning(f"There is no room for {tier} even with the smaller models stopped")
+    _room_in_vain[tier] = time.monotonic()
+
+
+async def _wait_until_gone(model_name: str, timeout: int = 60) -> None:
+    """Wait until the model's deployment, and so its pod, is gone."""
+    apps_v1 = client.AppsV1Api()
+    start = time.monotonic()
+    while time.monotonic() - start < timeout:
+        try:
+            await asyncio.to_thread(
+                apps_v1.read_namespaced_deployment, name=f"peag-{model_name}", namespace=NAMESPACE
+            )
+        except ApiException as e:
+            if e.status == 404:
+                return
+        except Exception as e:
+            logger.warning(f"Could not check whether {model_name} has stopped: {e}")
+        await asyncio.sleep(1)
+    logger.warning(f"{model_name} is still stopping after {timeout}s")

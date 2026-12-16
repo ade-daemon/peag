@@ -1,4 +1,5 @@
 """peag-auto moving a request up a tier when the answer was wrong."""
+import asyncio
 import json
 import time
 
@@ -6,6 +7,10 @@ import httpx
 import pytest
 
 import escalation
+import scheduler
+import state
+from model_client import model_client
+from state import ModelState
 from conftest import chat_reply, sse_reply
 from escalation import is_complaint, is_looping, reply_problem
 from tiers import Tier, tier_above
@@ -139,6 +144,111 @@ def test_without_redis_nothing_is_moved_up_and_chats_still_work(chat, redis, mon
     assert chat(FIRST) == "fast"
 
 
+# ── Making room ──────────────────────────────────────────────────────────────
+
+@pytest.fixture
+def small_machine(cluster):
+    """Room for one model at a time: fast is running, smart is stopped."""
+    cluster.remove("smart")
+    state.set_state("smart", ModelState.COLD)
+    cluster.room_for_one = True
+
+
+def test_regenerate_stops_the_idle_smaller_model_to_make_room(chat, cluster, redis, small_machine):
+    assert chat(FIRST) == "fast"
+    assert chat(FIRST) == "smart"
+    assert list(cluster.deployments) == ["peag-smart"]
+    assert state.get_state("fast") == ModelState.COLD
+
+
+def test_a_complaint_makes_room_too(chat, cluster, small_machine):
+    chat(FIRST)
+    assert chat([*ANSWERED, {"role": "user", "content": "That's wrong."}]) == "smart"
+    assert list(cluster.deployments) == ["peag-smart"]
+
+
+def test_regenerate_in_open_webui_makes_room(gateway, models, cluster, small_machine):
+    headers = {"X-PEAG-Chat": "c1", "X-PEAG-User": "u1"}
+    body = {"model": "peag-auto:latest", "messages": FIRST}
+    for tier in ("fast", "smart"):
+        assert gateway.post("/api/chat", json=body, headers=headers).status_code == 200
+        assert models.requests[-1][0] == tier
+
+
+def stopped_while_idle(cluster, tier, running):
+    """The idle watcher stopped the tier, and the other one started since."""
+    cluster.remove(tier)
+    state.set_state(tier, ModelState.COLD)
+    cluster.running(running)
+
+
+def test_once_it_is_known_that_there_is_no_room_it_is_made_at_once(chat, cluster, small_machine):
+    chat(FIRST)
+    assert chat(FIRST) == "smart"
+    stopped_while_idle(cluster, "smart", running="fast")
+    scheduler._last_failure["smart"] = (time.monotonic(), scheduler.ModelDoesntFit("no room"))
+    other = [{"role": "user", "content": "What is the capital of Ghana?"}]
+    assert chat(other) == "fast"
+    created = len(cluster.created)
+    assert chat(other) == "smart"   # stops fast before it tries smart
+    assert cluster.created[created:] == ["peag-smart"]
+
+
+def test_asking_again_at_the_top_makes_room_for_the_top(chat, cluster, small_machine):
+    chat(FIRST)
+    assert chat(FIRST) == "smart"
+    stopped_while_idle(cluster, "smart", running="fast")
+    assert chat(FIRST) == "smart"
+    assert list(cluster.deployments) == ["peag-smart"]
+
+
+def test_a_model_that_someone_is_using_is_not_stopped(chat, cluster, small_machine):
+    chat(FIRST)
+    with scheduler.using("fast"):  # someone else's reply is still coming
+        assert chat(FIRST) == "fast"
+    assert "peag-fast" in cluster.deployments
+
+
+def test_if_the_bigger_model_doesnt_fit_even_alone_the_smaller_answers(chat, cluster, small_machine):
+    cluster.never_fits.add("smart")
+    chat(FIRST)
+    assert chat(FIRST) == "fast"     # stopped, smart couldn't start, so started again
+    assert cluster.created.count("peag-fast") == 1
+    assert chat(FIRST) == "fast"     # not stopped again for nothing
+    assert cluster.created.count("peag-fast") == 1
+    assert "peag-fast" in cluster.deployments
+
+
+def test_at_the_top_the_routers_choice_answers_if_there_is_no_room_even_alone(chat, cluster, small_machine):
+    chat(FIRST)
+    assert chat(FIRST) == "smart"
+    stopped_while_idle(cluster, "smart", running="fast")
+    cluster.never_fits.add("smart")  # e.g. something else took the memory
+    assert chat(FIRST) == "fast"
+    assert "peag-fast" in cluster.deployments
+
+
+def test_the_router_alone_doesnt_stop_models(chat, cluster, small_machine):
+    """Only a wrong answer is worth the wait; otherwise the running model stands in."""
+    assert chat([{"role": "user", "content": "Write a python function that adds two numbers"}]) == "fast"
+    assert "peag-fast" in cluster.deployments
+
+
+def test_a_reply_that_is_no_good_makes_room(ask, models, cluster, fast_replies, small_machine):
+    fast_replies("")
+    reply = ask("peag-auto", QUESTION)
+    assert reply.json()["choices"][0]["message"]["content"] == "Abuja."
+    assert list(cluster.deployments) == ["peag-smart"]
+
+
+def test_a_model_counts_as_in_use_while_a_request_talks_to_it():
+    async def talk():
+        async with model_client("fast"):
+            return scheduler.in_use("fast")
+    assert asyncio.run(talk())
+    assert not scheduler.in_use("fast")
+
+
 # ── Replies that are no good ─────────────────────────────────────────────────
 
 @pytest.fixture
@@ -204,8 +314,6 @@ def test_if_the_tier_up_cant_answer_the_first_reply_is_given(ask, cluster, model
     fast_replies("")
     cluster.remove("smart")
     cluster.unschedulable = "0/1 nodes are available: 1 Insufficient memory."
-    import state
-    from state import ModelState
     state.set_state("smart", ModelState.COLD)
     reply = ask("peag-auto", QUESTION)
     assert reply.status_code == 200
