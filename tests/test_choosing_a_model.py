@@ -2,7 +2,7 @@
 import pytest
 from openai import NotFoundError, OpenAI
 
-from task_intelligence import route
+from task_intelligence import level_for
 
 # The layout of the prompts Open WebUI sends to name a chat, shortened
 NAME_THIS_CHAT = """### Task:
@@ -69,7 +69,7 @@ def test_auto_picks_by_prompt(ask, cluster, models, prompt, tier):
     ([], "fast"), (["fast"], "fast"), (["smart"], "smart"), (["fast", "smart"], "fast"),
 ])
 def test_chats_are_named_by_a_model_that_is_running(gateway, cluster, models, running, tier):
-    assert route(NAME_THIS_CHAT)[1] == "smart"  # what it would get as an ordinary prompt
+    assert level_for(hello(NAME_THIS_CHAT)) > 2  # as an ordinary prompt it would get more than fast
     cluster.running(*running)
     reply = gateway.post("/api/chat", json={"model": "peag-auto:latest", "messages": hello(NAME_THIS_CHAT)})
     assert reply.status_code == 200

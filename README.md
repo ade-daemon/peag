@@ -122,8 +122,12 @@ peag remove-tier tiny
 
 When a tier hasn't the memory to start, the nearest tier that is running answers
 instead: the nearest above it, or else the nearest below.
-`tests/routing_cases.yaml` describes what each level is trusted with, and scores how
-well `peag-auto` chooses.
+`peag-auto` judges the level from what a request asks for: small talk and copying text
+need the smallest model; facts, explanations, code, proofs, analysis and designs need
+more, and more again with more requirements, at scale or at length. A short follow-up
+in a chat is judged by what it follows up, so "thanks" goes to the smallest model and
+"are you sure?" to the one the question needed. `tests/routing_cases.yaml` describes
+what each level is trusted with, and scores how well `peag-auto` chooses.
 
 ---
 

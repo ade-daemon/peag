@@ -69,11 +69,12 @@ def test_no_case_is_in_both_sets():
 
 
 # The router may not get worse than this. Raise the bar whenever it gets better.
-# Measured on 2026-12-16 with the router of before the tier ladder (keywords, two tiers).
-FEWEST_RIGHT = {("cases", "seven tiers"): 58, ("cases", "fast and smart"): 147,
-                ("held out", "seven tiers"): 27, ("held out", "fast and smart"): 88}
-MOST_TOO_SMALL = {("cases", "seven tiers"): 109, ("cases", "fast and smart"): 68,
-                  ("held out", "seven tiers"): 63, ("held out", "fast and smart"): 28}
+# Measured on 2026-12-16 with the router that judges levels (the one before, which chose
+# between fast and smart by keywords: cases 58 and 147 right, held out 27 and 88).
+FEWEST_RIGHT = {("cases", "seven tiers"): 207, ("cases", "fast and smart"): 213,
+                ("held out", "seven tiers"): 106, ("held out", "fast and smart"): 117}
+MOST_TOO_SMALL = {("cases", "seven tiers"): 7, ("cases", "fast and smart"): 2,
+                  ("held out", "seven tiers"): 10, ("held out", "fast and smart"): 0}
 
 
 @pytest.mark.parametrize("cases, ladder", FEWEST_RIGHT, ids=[" ".join(key) for key in FEWEST_RIGHT])
