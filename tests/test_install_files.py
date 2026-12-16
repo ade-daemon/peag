@@ -428,8 +428,10 @@ def test_peag_remove_tier_removes_the_tier_and_its_own_volume(tiers):
     assert (code, output) == (0, "Removed the tier large.\n")
     log = tiers.state.joinpath("log").read_text()
     for command in ["delete deployment peag-large", "delete service peag-large", "delete modelconfig large",
-                    "delete pvc ollama-models-large"]:
+                    "delete job peag-download-large", "delete pvc ollama-models-large"]:
         assert f"kubectl {command} -n ai" in log, command
+    # A finished download's pod would keep the volume
+    assert log.index("delete job peag-download-large") < log.index("delete pvc ollama-models-large")
 
 
 @pytest.mark.parametrize("name, says", [("fast", "installer's tiers"), ("smart", "installer's tiers"),

@@ -819,7 +819,7 @@ spec:
 TIER
   echo "Added the tier $name: $model at level $level."
   download "$name" || { echo "Retry the download with: peag download $name" >&2; return 1; }
-  echo "peag-auto now sends prompts that need level $level to $name, unless a lower tier is at that level."
+  echo "peag-auto sends a prompt to the lowest tier at the level it needs or above: see peag models."
   echo "Its memory and CPU limits: kubectl edit modelconfig $name -n $NS"
 }
 
@@ -834,6 +834,8 @@ remove_tier() {
   kubectl delete deployment "peag-$name" -n $NS --ignore-not-found >/dev/null
   kubectl delete service "peag-$name" -n $NS --ignore-not-found >/dev/null
   kubectl delete modelconfig "$name" -n $NS >/dev/null
+  # Kubernetes keeps a volume while any pod refers to it, a finished download's too
+  kubectl delete job "peag-download-$name" -n $NS --ignore-not-found --wait=true >/dev/null
   # Only its own volume, which holds its model and nothing else
   if [ "$volume" = "ollama-models-$name" ]; then
     kubectl delete pvc "$volume" -n $NS --ignore-not-found >/dev/null
