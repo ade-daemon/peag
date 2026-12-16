@@ -17,7 +17,8 @@ it: a hash of its messages, not the text. Open WebUI sends the chat and user ids
 (the X-PEAG-Chat and X-PEAG-User headers, set by the installer), so one person's
 Regenerate never moves anyone else's chats up; other clients are told apart by
 their API key. Each escalation is logged and kept in Redis (the newest
-ESCALATIONS_KEPT), for learning which prompts the router judges too low.
+ESCALATIONS_KEPT), and counted for learning which kinds of request a tier answers
+badly (learning.py).
 """
 import hashlib
 import json
@@ -27,8 +28,9 @@ import time
 
 from prometheus_client import Counter
 
+import learning
 import state
-from task_intelligence import extract_prompt
+from task_intelligence import extract_prompt, judge
 
 logger = logging.getLogger(__name__)
 
@@ -86,22 +88,22 @@ def _conversation_key(who: str, messages: list) -> str:
     return f"peag:answered:{digest}"
 
 
-def remember(who: str, messages: list, tier: str) -> None:
-    """Note that this tier answered this conversation."""
+def remember(who: str, messages: list, tier: str, kind: str) -> None:
+    """Note that this tier answered this conversation, a request of this kind."""
     if not extract_prompt(messages):
         return
     try:
         state.redis_client.set(
             _conversation_key(who, messages),
-            json.dumps({"tier": tier, "at": time.time()}),
+            json.dumps({"tier": tier, "at": time.time(), "kind": kind}),
             ex=REMEMBER_SECONDS,
         )
     except Exception as e:
         logger.warning(f"Couldn't note which tier answered: {e}")
 
 
-def _answered_by(who: str, messages: list) -> tuple[str, float] | None:
-    """The tier that answered this conversation, and how many seconds ago."""
+def _answered_by(who: str, messages: list) -> tuple[str, float, str] | None:
+    """The tier that answered this conversation, how many seconds ago, and its kind."""
     try:
         found = state.redis_client.get(_conversation_key(who, messages))
     except Exception as e:
@@ -111,7 +113,7 @@ def _answered_by(who: str, messages: list) -> tuple[str, float] | None:
         return None
     try:
         record = json.loads(found)
-        return record["tier"], time.time() - float(record["at"])
+        return record["tier"], time.time() - float(record["at"]), learning.kind_of(record.get("kind", ""))
     except (ValueError, KeyError, TypeError):
         return None
 
@@ -120,16 +122,17 @@ def is_complaint(text: str) -> bool:
     return len(text.split()) <= COMPLAINT_MOST_WORDS and bool(COMPLAINT.search(text))
 
 
-def answered_wrong(who: str, messages: list) -> tuple[str, str] | None:
+def answered_wrong(who: str, messages: list) -> tuple[str, str, str] | None:
     """
-    The tier whose answer this request says was wrong, and why: "asked again" or
-    "complaint". None if it doesn't say so, or the gateway doesn't know the tier.
+    The tier whose answer this request says was wrong, why ("asked again" or
+    "complaint"), and the kind of request it answered. None if it doesn't say so, or
+    the gateway doesn't know the tier.
     """
     if not messages or not isinstance(messages[-1], dict) or messages[-1].get("role") != "user":
         return None
     before = _answered_by(who, messages)
     if before and before[1] < AGAIN_SECONDS:
-        return before[0], "asked again"
+        return before[0], "asked again", before[2]
     if (
         len(messages) >= 3
         and isinstance(messages[-2], dict)
@@ -138,22 +141,48 @@ def answered_wrong(who: str, messages: list) -> tuple[str, str] | None:
     ):
         before = _answered_by(who, messages[:-2])
         if before:
-            return before[0], "complaint"
+            return before[0], "complaint", before[2]
     return None
 
 
-def record_escalation(messages: list, level: int, from_tier: str, to_tier: str, reason: str) -> None:
-    logger.info(f"Escalating: {from_tier} → {to_tier} ({reason}, judged level {level})")
+def record_escalation(
+    messages: list, from_tier: str, to_tier: str, reason: str, kind: str, from_model: str,
+) -> None:
+    """
+    Log, count and keep an escalation from a tier's answer to a request of this kind.
+    What is kept is the request that was answered wrong: for a complaint, the one
+    before it, with the level the router judged it.
+    """
+    answered = messages[:-2] if reason == "complaint" else messages
+    level = judge(answered)[0]
+    logger.info(f"Escalating: {from_tier} → {to_tier} ({reason}, judged level {level}: {kind})")
     ESCALATIONS.labels(from_tier=from_tier, to_tier=to_tier, reason=reason).inc()
+    learning.count(kind, from_tier, from_model, "escalated")
     entry = {
-        "at": int(time.time()), "level": level, "from": from_tier, "to": to_tier,
-        "reason": reason, "prompt": (extract_prompt(messages) or "")[:1000],
+        "at": int(time.time()), "level": level, "kind": kind, "from": from_tier, "to": to_tier,
+        "reason": reason, "prompt": (extract_prompt(answered) or "")[:1000],
     }
     try:
         state.redis_client.lpush(ESCALATIONS_KEY, json.dumps(entry))
         state.redis_client.ltrim(ESCALATIONS_KEY, 0, ESCALATIONS_KEPT - 1)
     except Exception as e:
         logger.warning(f"Couldn't keep the escalation: {e}")
+
+
+def recent(most: int = ESCALATIONS_KEPT) -> list[dict]:
+    """The escalations kept, newest first."""
+    try:
+        kept = state.redis_client.lrange(ESCALATIONS_KEY, 0, most - 1) or []
+    except Exception as e:
+        logger.warning(f"Couldn't read the escalations: {e}")
+        return []
+    found = []
+    for entry in kept:
+        try:
+            found.append(json.loads(entry))
+        except ValueError:
+            pass
+    return found
 
 
 # ── Replies that are plainly no good ───────────────────────────────────────────

@@ -49,8 +49,8 @@ def test_asking_again_goes_up_a_tier(chat, redis):
     assert chat(FIRST) == "fast"
     assert chat(FIRST) == "smart"
     assert escalations(redis) == [{
-        "at": escalations(redis)[0]["at"], "level": 2, "from": "fast", "to": "smart",
-        "reason": "asked again", "prompt": QUESTION,
+        "at": escalations(redis)[0]["at"], "level": 2, "kind": "a fact, or a small change to a short text",
+        "from": "fast", "to": "smart", "reason": "asked again", "prompt": QUESTION,
     }]
 
 
@@ -122,7 +122,9 @@ def test_a_complaint_is_kept_with_the_question(chat, redis):
     chat(FIRST)
     chat([*ANSWERED, {"role": "user", "content": "That's wrong."}])
     [kept] = escalations(redis)
-    assert (kept["from"], kept["to"], kept["reason"], kept["prompt"]) == ("fast", "smart", "complaint", "That's wrong.")
+    # The question that was answered wrong, as the router judged it
+    assert (kept["from"], kept["to"], kept["reason"], kept["prompt"], kept["level"]) == (
+        "fast", "smart", "complaint", QUESTION, 2)
 
 
 def test_a_follow_up_that_isnt_a_complaint_stays(chat):

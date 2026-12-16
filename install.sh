@@ -1004,6 +1004,64 @@ EOF
   done
 }
 
+# What peag-auto learned from escalations (gateway/learning.py), asked of the gateway
+learned() {
+  local sub="${1:-show}"
+  case "$sub" in
+    show|cases|forget) ;;
+    *) die "Usage: peag learned [cases | forget]" ;;
+  esac
+  in_gateway python -c '
+import json, os, sys, time, urllib.request
+sub = sys.argv[1]
+key = os.environ.get("PEAG_API_KEYS", "").split(",")[0].strip()
+def call(method, path):
+    request = urllib.request.Request("http://localhost:8000" + path, method=method,
+                                     headers={"Authorization": "Bearer " + key})
+    with urllib.request.urlopen(request, timeout=30) as reply:
+        return json.load(reply)
+if sub == "forget":
+    call("DELETE", "/v1/learned")
+    print("Forgotten. peag-auto goes by the router alone until it learns again.")
+    sys.exit()
+learned = call("GET", "/v1/learned?escalations=1000")
+if sub == "cases":
+    levels = {t["name"]: t["level"] for t in call("GET", "/v1/tiers")["tiers"]}
+    print("# Prompts that were escalated, for tests/routing_cases.yaml. Each level is a guess,")
+    print("# the level of the tier that answered after the escalation: check it before adding.")
+    done = set()
+    for e in learned["escalations"]:
+        if e["prompt"] in done or not e["prompt"].strip():
+            continue
+        done.add(e["prompt"])
+        print("  - {{level: {}, prompt: {}}}  # router said {level}; {from} -> {to}, {reason}".format(
+            levels.get(e["to"], e["level"]), json.dumps(e["prompt"]), **e))
+    sys.exit()
+kinds = learned["kinds"]
+print("Answers and escalations over the last {days} days. A tier is skipped for a kind".format(**learned))
+print("of request once it answered it {skip_after} times and {skip_rate:.0%} of those were escalated.".format(**learned))
+print()
+if not kinds:
+    print("Nothing counted yet: peag-auto counts as people use it.")
+else:
+    width = max(len(k["kind"]) for k in kinds)
+    print("{:<{w}}  {:<10} {:<18} {:>8} {:>10}".format("KIND", "TIER", "MODEL", "ANSWERED", "ESCALATED", w=width))
+    for k in kinds:
+        rate = "{:.0%}".format(k["escalated"] / k["answered"]) if k["answered"] else "-"
+        print("{kind:<{w}}  {tier:<10} {model:<18} {answered:>8} {escalated:>5} {rate:>4}{skipped}".format(
+            w=width, rate=rate, **{**k, "skipped": "  skipped" if k["skipped"] else ""}))
+latest = learned["escalations"][:10]
+if latest:
+    print()
+    print("Latest escalations:")
+    for e in latest:
+        prompt = " ".join(e["prompt"].split())
+        print("  {when}  {from} -> {to:<8} {reason:<12} {prompt}".format(
+            when=time.strftime("%Y-%m-%d %H:%M", time.localtime(e["at"])),
+            **{**e, "prompt": prompt[:60] + "..." if len(prompt) > 60 else prompt}))
+' "$sub"
+}
+
 case "$1" in
   status)
     kubectl get pods -n $NS
@@ -1042,6 +1100,9 @@ case "$1" in
     shift
     docs "$@"
     ;;
+  learned)
+    learned "$2"
+    ;;
   urls)
     IP=$(node_ip)
     echo "Open WebUI:    http://$IP:30000"
@@ -1071,6 +1132,9 @@ case "$1" in
     echo "  peag docs                             List the documents agents can read"
     echo "  peag docs add <file>...               Add documents (txt, md, csv, pdf, json, yaml, html)"
     echo "  peag docs remove <name>...            Remove documents"
+    echo "  peag learned                          What peag-auto learned from wrong answers"
+    echo "  peag learned cases                    Escalated prompts, as cases for the routing tests"
+    echo "  peag learned forget                   Forget it; the router alone decides again"
     echo "  peag key                              Print the admin API key"
     echo "  peag urls                             Print the web addresses"
     echo "  peag start | stop                     Start or stop PEAG (k3s installs)"

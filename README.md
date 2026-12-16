@@ -142,6 +142,24 @@ person's Regenerate never affects anyone else's chats; other clients are told ap
 their API key. Each escalation is logged, counted in `peag_escalations_total` and kept
 in Redis (`peag:escalations`, the newest 1000).
 
+`peag-auto` also learns from escalations. The router names the kind of each request
+("a fact", "simple code", "an explanation", ...), and for each kind and tier PEAG counts
+the answers given and how many were escalated over the last 14 days. Once a tier has
+answered a kind 20 times and a quarter of those answers were escalated, that kind goes
+straight to the tier above. Learning only moves requests up, never below what the router
+judged. A skip lasts only while the counts behind it are recent, so after two weeks at
+most the tier gets that kind again and is judged afresh, and a tier switched to another
+model starts afresh at once.
+
+```bash
+peag learned          # the counts by kind and tier, what is skipped, the latest escalations
+peag learned cases    # escalated prompts, as cases for tests/routing_cases.yaml
+peag learned forget   # forget the counts; the router alone decides again
+```
+
+`peag learned cases` is how the router itself gets better: check each level it suggests,
+add the cases to `tests/routing_cases.yaml`, and change the rules until the tests pass.
+
 ---
 
 ## Architecture
@@ -334,6 +352,7 @@ peag add-tier large qwen2.5:32b 6   # Add a tier: name, model, level (downloads 
 peag remove-tier large              # Remove a tier and its downloaded model
 peag set-model smart mistral:7b     # Switch a tier to another model (downloads it)
 peag download fast                  # Re-download a tier's model
+peag learned                        # What peag-auto learned from answers that were wrong
 peag key                            # Print the admin API key
 peag urls                           # Print the web addresses
 peag start                          # Start PEAG
@@ -349,6 +368,8 @@ peag stop                           # Stop PEAG
 | GET | `/health` | Health check |
 | GET | `/v1/models` | List available models (OpenAI format) |
 | GET | `/v1/tiers` | List the model tiers by level, with each one's model, hardware and state |
+| GET | `/v1/learned` | What `peag-auto` learned: answers and escalations by kind and tier, and the latest escalations |
+| DELETE | `/v1/learned` | Forget what `peag-auto` learned (the escalations are kept) |
 | GET | `/api/tags` | List available models (Ollama format) |
 | GET | `/api/version` | Ollama-compatible version info |
 | POST | `/v1/chat/completions` | OpenAI-compatible chat |

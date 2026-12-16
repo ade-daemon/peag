@@ -20,9 +20,11 @@ from scheduler import (
     didnt_fit_recently, ensure_warm, find_model, list_model_configs, make_room_for, room_in_vain,
     running_instead, spin_up, using, wait_until_warm, _get_model_config
 )
-from task_intelligence import extract_prompt, is_chat_housekeeping, level_for
+from task_intelligence import extract_prompt, is_chat_housekeeping, judge
+from learning import count, kind_of, learned_tier
 from tiers import ladder, smallest_running, stand_in, tier_above, tier_for
-from escalation import answered_wrong, record_escalation, remember, reply_problem, who_asks
+from escalation import answered_wrong, recent, record_escalation, remember, reply_problem, who_asks
+import learning
 
 logging.basicConfig(
     level=logging.INFO,
@@ -126,13 +128,13 @@ class Escalated:
 
 def _escalate(name: str, level: int, tiers: list, who: str, messages: list) -> tuple[str, Escalated | None]:
     """
-    The tier above the one that answered before, if this request says that answer
-    was wrong and the router didn't pick a higher tier anyway. Otherwise (name, None).
+    The tier above the one that answered before, or name if that is higher, when this
+    request says that answer was wrong. Otherwise (name, None).
     """
     wrong = answered_wrong(who, messages)
     if not wrong:
         return name, None
-    failed, reason = wrong
+    failed, reason, kind = wrong
     if reason == "asked again" and level <= 1:
         return name, None  # small talk; any model will do
     chosen = next(t for t in tiers if t.name == name)
@@ -144,10 +146,11 @@ def _escalate(name: str, level: int, tiers: list, who: str, messages: list) -> t
         if tiers.index(top) <= tiers.index(chosen):
             return name, None
         return top.name, Escalated(fallback=name)
-    if tiers.index(up) <= tiers.index(chosen):
-        return name, None
-    record_escalation(messages, level, failed, up.name, reason)
-    return up.name, Escalated(fallback=failed)
+    # Above the tier that answered wrong; higher still if the router or learning says so
+    to = chosen if tiers.index(up) < tiers.index(chosen) else up
+    failed_model = next(t.model for t in tiers if t.name == failed)
+    record_escalation(messages, failed, to.name, reason, kind, failed_model)
+    return to.name, Escalated(fallback=failed)
 
 
 def _choose_model(
@@ -168,9 +171,13 @@ def _choose_model(
             name = (smallest_running(tiers) or tiers[0]).name
             logger.info(f"{AUTO_MODEL}: chat housekeeping → {name}")
         else:
-            level = level_for(messages)
-            name = tier_for(level, tiers).name
-            logger.info(f"{AUTO_MODEL}: level {level} → {name}")
+            level, why = judge(messages)
+            chosen = tier_for(level, tiers)
+            logger.info(f"{AUTO_MODEL}: level {level} ({why}) → {chosen.name}")
+            learned = learned_tier(kind_of(why), chosen, tiers)
+            if learned != chosen:
+                logger.info(f"{AUTO_MODEL}: learned that {chosen.name} often gets {kind_of(why)!r} wrong → {learned.name}")
+            name = learned.name
             if who is not None:
                 name, escalated = _escalate(name, level, tiers, who, messages)
             # Finding out again that it doesn't fit would take 10 seconds for every
@@ -185,8 +192,8 @@ def _choose_model(
 
 async def _send(requested: str, found: tuple[str, str], send, escalated: Escalated | None = None):
     """
-    Return send(*found), the reply of the model that _choose_model found, and the tier
-    that gave it. If there is no room for a model that PEAG picked itself, the one that
+    Return send(*found), the reply of the model that _choose_model found, and the
+    (tier, model) that gave it. If there is no room for a model that PEAG picked itself, the one that
     is already running answers instead. Someone who asked for a model by name gets
     the error.
 
@@ -199,7 +206,7 @@ async def _send(requested: str, found: tuple[str, str], send, escalated: Escalat
         await make_room_for(tier)  # no need to find out again that it doesn't fit
     try:
         with using(tier):
-            return await send(*found), tier
+            return await send(*found), found
     except ModelDoesntFit:
         if not _is_auto(requested):
             raise
@@ -207,7 +214,7 @@ async def _send(requested: str, found: tuple[str, str], send, escalated: Escalat
         if escalated and await make_room_for(tier):
             try:
                 with using(tier):
-                    return await send(*found), tier
+                    return await send(*found), found
             except ModelDoesntFit:
                 room_in_vain(tier)
                 other = escalated.fallback
@@ -217,7 +224,7 @@ async def _send(requested: str, found: tuple[str, str], send, escalated: Escalat
             raise
         logger.info(f"{AUTO_MODEL}: no room for {tier} → {other}")
         with using(other):
-            return await send(*found_other), other
+            return await send(*found_other), found_other
 
 
 async def _answer(
@@ -239,16 +246,24 @@ async def _answer(
         return response
     if is_chat_housekeeping(extract_prompt(messages) or ""):
         return response
+    kind = kind_of(judge(messages)[1])
     if check and isinstance(response, _RelayResponse):
-        response, used = await _answer_again_if_no_good(response, used, send, messages)
-    await asyncio.to_thread(remember, who, messages, used)
+        response, answered = await _answer_again_if_no_good(response, used, send, messages, kind)
+        if answered != used:
+            await asyncio.to_thread(count, kind, *used, "answered")  # the reply that was no good
+        used = answered
+    await asyncio.to_thread(remember, who, messages, used[0], kind)
+    await asyncio.to_thread(count, kind, *used, "answered")
     return response
 
 
-async def _answer_again_if_no_good(response: "_RelayResponse", used: str, send, messages: list):
+async def _answer_again_if_no_good(
+    response: "_RelayResponse", used: tuple[str, str], send, messages: list, kind: str,
+):
     """
-    Read a whole reply. If it is empty or goes round in a loop, the tier above answers
-    instead, if it can. Returns the reply to give and the tier that gave it.
+    Read a whole reply, which used, a (tier, model), gave. If it is empty or goes round
+    in a loop, the tier above answers instead, if it can. Returns the reply to give
+    and the (tier, model) that gave it.
     """
     body = await response.read_all()
     kept = Response(content=body, status_code=response.status_code, media_type=response.media_type)
@@ -260,26 +275,26 @@ async def _answer_again_if_no_good(response: "_RelayResponse", used: str, send, 
         tiers = await asyncio.to_thread(lambda: ladder(list_model_configs()))
     except ModelUnavailable:
         return kept, used  # Kubernetes isn't answering; the reply is better than none
-    up = tier_above(used, tiers)
+    up = tier_above(used[0], tiers)
     if not up:
-        logger.info(f"{AUTO_MODEL}: the reply of {used} is no good ({problem}), and it is the highest tier")
+        logger.info(f"{AUTO_MODEL}: the reply of {used[0]} is no good ({problem}), and it is the highest tier")
         return kept, used
     found_up = await asyncio.to_thread(find_model, up.name)
     if not found_up:
         return kept, used
 
-    record_escalation(messages, level_for(messages), used, up.name, problem)
+    record_escalation(messages, used[0], up.name, problem, kind, used[1])
     try:
-        again, answered = await _send(AUTO_MODEL, found_up, send, Escalated(fallback=used))
+        again, answered = await _send(AUTO_MODEL, found_up, send, Escalated(fallback=used[0]))
     except ModelUnavailable as e:
-        logger.info(f"{AUTO_MODEL}: {up.name} can't answer instead ({e}); giving the reply of {used}")
+        logger.info(f"{AUTO_MODEL}: {up.name} can't answer instead ({e}); giving the reply of {used[0]}")
         return kept, used
-    if answered != up.name or not isinstance(again, _RelayResponse) or again.status_code != 200:
+    if answered[0] != up.name or not isinstance(again, _RelayResponse) or again.status_code != 200:
         if isinstance(again, _RelayResponse):
             await again.read_all()  # closes the connection
         return kept, used
     body = await again.read_all()
-    return Response(content=body, status_code=200, media_type=again.media_type), up.name
+    return Response(content=body, status_code=200, media_type=again.media_type), answered
 
 
 # The longest reply, in tokens, to a request Open WebUI makes by itself. Small models
@@ -319,6 +334,30 @@ async def tiers_list():
          "hardware": by_name[t.name].get("hardware", "cpu"), "state": get_state(t.name).value}
         for t in ladder(configs)
     ]}
+
+
+@app.get("/v1/learned")
+async def learned(escalations: int = 100):
+    """
+    What peag-auto learned from escalations: answers and escalations by kind of request
+    and tier, whether it now skips that tier for that kind, and the latest escalations.
+    """
+    kinds = await asyncio.to_thread(learning.summary)
+    latest = await asyncio.to_thread(recent, max(0, min(escalations, 1000)))
+    return {
+        "days": learning.LEARN_DAYS, "skip_after": learning.SKIP_AFTER, "skip_rate": learning.SKIP_RATE,
+        "kinds": kinds, "escalations": latest,
+    }
+
+
+@app.delete("/v1/learned")
+async def forget_learned():
+    """Forget the counts, so that the router's judgment alone decides again. Escalations are kept."""
+    try:
+        await asyncio.to_thread(learning.forget)
+    except Exception as e:
+        raise HTTPException(status_code=503, detail=f"Couldn't forget: Redis isn't answering ({e})")
+    return {"forgotten": True}
 
 
 @app.get("/v1/models")

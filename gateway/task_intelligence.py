@@ -315,10 +315,17 @@ def _text(content) -> str:
 
 def level_for(messages: list[dict], is_agent: bool = False) -> int:
     """The lowest level of model that can answer the conversation's last message well."""
+    level, why = judge(messages, is_agent)
+    logger.info(f"Level {level}: {why}")
+    return level
+
+
+def judge(messages: list[dict], is_agent: bool = False) -> tuple[int, str]:
+    """level_for's level, and why: the kind of request it is (see learning.py)."""
     turns = [(m.get("role"), _text(m.get("content"))) for m in messages if m.get("role") in ("user", "assistant")]
     asked = [text for role, text in turns if role == "user"]
     if not asked:
-        return 2
+        return 2, "nothing asked"
     level, why = assess(asked[-1])
 
     # A follow-up: judged by what it follows up
@@ -343,8 +350,7 @@ def level_for(messages: list[dict], is_agent: bool = False) -> int:
     # An agent also follows its instructions and reads what its tools found
     if is_agent and level < 2:
         level, why = 2, "an agent"
-    logger.info(f"Level {level}: {why}")
-    return level
+    return level, why
 
 
 def is_chat_housekeeping(prompt: str) -> bool:

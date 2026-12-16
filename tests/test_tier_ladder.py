@@ -65,14 +65,14 @@ def ask_auto(gateway, prompt="Hello"):
 
 @pytest.mark.parametrize("level, tier", [(1, "tiny"), (2, "fast"), (3, "mid"), (4, "smart"), (5, "large"), (7, "large")])
 def test_auto_sends_a_prompt_to_the_lowest_tier_that_can_answer_it(gateway, ladder, models, monkeypatch, level, tier):
-    monkeypatch.setattr(main, "level_for", lambda messages: level)
+    monkeypatch.setattr(main, "judge", lambda messages: (level, "a test"))
     ladder.running(tier)
     assert ask_auto(gateway).status_code == 200
     assert models.requests[-1][0] == tier
 
 
 def test_auto_uses_the_nearest_running_tier_above_when_its_own_has_no_room(gateway, ladder, models, monkeypatch):
-    monkeypatch.setattr(main, "level_for", lambda messages: 4)
+    monkeypatch.setattr(main, "judge", lambda messages: (4, "a test"))
     ladder.running("mid", "large")
     ladder.unschedulable = NO_MEMORY
     for _ in range(2):    # the second time without trying smart again

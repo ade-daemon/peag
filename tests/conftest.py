@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 from kubernetes import client as k8s, config as kube_config
 from kubernetes.client.rest import ApiException
 
+import learning
 import main
 import scheduler
 import state
@@ -50,6 +51,21 @@ class FakeRedis:
 
     def ltrim(self, key, start, end):
         self.data[key] = self.data.get(key, [])[start:end + 1]
+
+    def lrange(self, key, start, end):
+        return self.data.get(key, [])[start:end + 1]
+
+    def hincrby(self, key, field, n):
+        fields = self.data.setdefault(key, {})
+        fields[field] = str(int(fields.get(field, 0)) + n)
+        return int(fields[field])
+
+    def hgetall(self, key):
+        return dict(self.data.get(key, {}))
+
+    def delete(self, *keys):
+        for key in keys:
+            self.data.pop(key, None)
 
     def incr(self, key):
         self.data[key] = str(int(self.data.get(key, 0)) + 1)
@@ -267,6 +283,8 @@ def cluster(monkeypatch, redis):
     monkeypatch.setattr(scheduler, "_last_failure", {})
     monkeypatch.setattr(scheduler, "_room_in_vain", {})
     monkeypatch.setattr(scheduler, "_in_use", scheduler.Counter())
+    monkeypatch.setattr(learning, "_cache", (0.0, {}))
+    monkeypatch.setattr(learning, "CACHE_SECONDS", 0)
     return fake
 
 
