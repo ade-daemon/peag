@@ -129,6 +129,15 @@ in a chat is judged by what it follows up, so "thanks" goes to the smallest mode
 "are you sure?" to the one the question needed. `tests/routing_cases.yaml` describes
 what each level is trusted with, and scores how well `peag-auto` chooses.
 
+When it judges too low, the answer moves up the ladder. Press **Regenerate** in Open
+WebUI, or say the answer was wrong ("that's wrong", "it doesn't work", "try again"),
+and the tier above the one that answered takes over. A reply that isn't streamed and
+comes back empty or stuck in a loop is answered again by the tier above before the
+client sees it. Open WebUI sends the chat and user ids with each request, so one
+person's Regenerate never affects anyone else's chats; other clients are told apart by
+their API key. Each escalation is logged, counted in `peag_escalations_total` and kept
+in Redis (`peag:escalations`, the newest 1000).
+
 ---
 
 ## Architecture

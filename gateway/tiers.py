@@ -68,3 +68,11 @@ def stand_in(name: str, tiers: list[Tier]) -> str | None:
 def smallest_running(tiers: list[Tier]) -> Tier | None:
     """The lowest tier that is warm, or None."""
     return next((t for t in tiers if get_state(t.name) == ModelState.WARM), None)
+
+
+def tier_above(name: str, tiers: list[Tier]) -> Tier | None:
+    """The lowest tier at a higher level than `name`; None for the highest or an unknown tier."""
+    me = next((t for t in tiers if t.name == name), None)
+    if not me:
+        return None
+    return next((t for t in tiers if t.level > me.level), None)

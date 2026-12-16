@@ -42,8 +42,14 @@ class FakeRedis:
     def get(self, key):
         return self.data.get(key)
 
-    def set(self, key, value):
+    def set(self, key, value, ex=None):
         self.data[key] = value
+
+    def lpush(self, key, value):
+        self.data.setdefault(key, []).insert(0, value)
+
+    def ltrim(self, key, start, end):
+        self.data[key] = self.data.get(key, [])[start:end + 1]
 
     def incr(self, key):
         self.data[key] = str(int(self.data.get(key, 0)) + 1)

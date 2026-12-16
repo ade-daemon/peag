@@ -71,6 +71,41 @@ spec:
           volumeMounts:
             - name: data
               mountPath: /volume
+        # Open WebUI also saves the gateway connection on the first start, so add the
+        # chat and user headers (see OLLAMA_API_CONFIGS below) to the saved one on
+        # older installs. Only once: after that the choice is the admin's.
+        - name: send-chat-ids
+          image: ghcr.io/open-webui/open-webui:v0.13.5
+          command:
+            - python
+            - -c
+            - |
+              import json, pathlib, sqlite3
+              db = pathlib.Path("/volume/webui.db")
+              done = pathlib.Path("/volume/.peag-chat-headers")
+              headers = {"X-PEAG-Chat": "{{CHAT_ID}}", "X-PEAG-User": "{{USER_ID}}"}
+              if not done.exists():
+                  try:
+                      if db.exists():
+                          with sqlite3.connect(db, timeout=30) as settings:
+                              row = settings.execute(
+                                  "SELECT value FROM config WHERE key = 'ollama.api_configs'"
+                              ).fetchone()
+                              configs = json.loads(row[0]) if row else None
+                              gateway = configs.get("0") if isinstance(configs, dict) else None
+                              if isinstance(gateway, dict):
+                                  gateway["headers"] = {**headers, **(gateway.get("headers") or {})}
+                                  settings.execute(
+                                      "UPDATE config SET value = ? WHERE key = 'ollama.api_configs'",
+                                      (json.dumps(configs),),
+                                  )
+                      done.touch()
+                  except (sqlite3.Error, ValueError) as e:
+                      # Not worth keeping Open WebUI from starting; tried again next time
+                      print(f"Couldn't update the saved settings: {e}")
+          volumeMounts:
+            - name: data
+              mountPath: /volume
       containers:
         - name: open-webui
           image: ghcr.io/open-webui/open-webui:v0.13.5
@@ -86,8 +121,11 @@ spec:
                 secretKeyRef:
                   name: peag-auth
                   key: webui-key
+            # The chat and user ids let the gateway tell, without reading anyone's
+            # name, that a message is Regenerate or a complaint about the last answer
+            # in this chat, and move it up a tier (gateway/escalation.py).
             - name: OLLAMA_API_CONFIGS
-              value: '{"0": {"key": "$(PEAG_WEBUI_KEY)"}}'
+              value: '{"0": {"key": "$(PEAG_WEBUI_KEY)", "headers": {"X-PEAG-Chat": "{{CHAT_ID}}", "X-PEAG-User": "{{USER_ID}}"}}}'
             # Signs login sessions. Generated on the first start; kept on the volume so
             # that a restart doesn't log everyone out.
             - name: WEBUI_SECRET_KEY_FILE
