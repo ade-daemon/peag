@@ -608,11 +608,12 @@ async def ensure_warm(model_name: str) -> None:
             raise ModelUnavailable(f"Model '{model_name}' did not become ready in time. Try again shortly.")
 
 
-async def make_room_for(tier: str) -> bool:
+async def make_room_for(tier: str, only_below: bool = True) -> bool:
     """
-    Stop the running tiers below this one that no request is using, and wait until
-    they are gone, so that this one has the memory to start. For a request that was
-    moved up because a smaller model's answer was wrong. Returns True if any stopped.
+    Stop the running tiers below this one (or, with only_below False, all the others)
+    that no request is using, and wait until they are gone, so that this one has the
+    memory to start. For a request that was moved up because a smaller model's answer
+    was wrong, and for calibrating a tier. Returns True if any stopped.
     """
     failed_at = _room_in_vain.get(tier)
     if failed_at and time.monotonic() - failed_at < ROOM_IN_VAIN_SECONDS:
@@ -626,7 +627,8 @@ async def make_room_for(tier: str) -> bool:
         return False
     idle = [
         t.name for t in tiers
-        if t.level < me.level and get_state(t.name) != ModelState.COLD and not in_use(t.name)
+        if (t.level < me.level or not only_below) and t.name != tier
+        and get_state(t.name) != ModelState.COLD and not in_use(t.name)
     ]
     for name in idle:
         logger.info(f"Stopping {name}, which no request is using, to make room for {tier}")

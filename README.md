@@ -122,6 +122,30 @@ peag remove-tier tiny
 
 When a tier hasn't the memory to start, the nearest tier that is running answers
 instead: the nearest above it, or else the nearest below.
+
+A level given to a model is a guess until it is measured. `peag calibrate` measures it on
+this machine: each tier answers a test set that grades itself (92 tasks in
+`gateway/calibration/cases.yaml`, 8 to 15 at each level: instructions, facts, code that
+is run against tests in the sandbox, SQL, word problems and puzzles with one right
+answer), level by level from 1. A tier's level is the highest at which it gets 4 in 5
+right, along with every level below. A level stops being asked once it is passed or
+failed, and the run stops at the first level failed, so a small model takes minutes on
+a CPU and a big one longer. The models answer at temperature 0, one tier at a time: a
+tier that hasn't the memory to start gets it by stopping the other tiers no request is
+using. Results are kept by model and test-set version, so a run that is stopped carries
+on where it was, and only a new or changed model is asked again.
+
+```bash
+peag calibrate                  # measure every tier, then offer to set the levels
+peag calibrate smart --fresh    # just smart, asking again what was asked before
+peag calibrate status           # the last results, by tier and level
+peag calibrate failures fast    # the tasks fast got wrong, with its answers
+peag calibrate stop
+```
+
+The tasks grade only what can be checked: an answer, working code, a format. How well a
+model writes isn't measured, so read `peag calibrate failures` before setting a level
+that came out higher than expected, and run it when PEAG is quiet.
 `peag-auto` judges the level from what a request asks for: small talk and copying text
 need the smallest model; facts, explanations, code, proofs, analysis and designs need
 more, and more again with more requirements, at scale or at length. A short follow-up
@@ -352,6 +376,7 @@ peag add-tier large qwen2.5:32b 6   # Add a tier: name, model, level (downloads 
 peag remove-tier large              # Remove a tier and its downloaded model
 peag set-model smart mistral:7b     # Switch a tier to another model (downloads it)
 peag download fast                  # Re-download a tier's model
+peag calibrate                      # Measure each tier's level on this machine, and set it
 peag learned                        # What peag-auto learned from answers that were wrong
 peag key                            # Print the admin API key
 peag urls                           # Print the web addresses
@@ -370,6 +395,9 @@ peag stop                           # Stop PEAG
 | GET | `/v1/tiers` | List the model tiers by level, with each one's model, hardware and state |
 | GET | `/v1/learned` | What `peag-auto` learned: answers and escalations by kind and tier, and the latest escalations |
 | DELETE | `/v1/learned` | Forget what `peag-auto` learned (the escalations are kept) |
+| POST | `/v1/calibrate` | Measure the level of the tiers (`{"tiers": [...], "fresh": false}`), in the background |
+| GET | `/v1/calibrate` | The calibration running or last run: each tier's level, right and asked by level (`?replies=true`: and the tasks failed, with the answers) |
+| DELETE | `/v1/calibrate` | Stop the calibration (what it measured is kept) |
 | GET | `/api/tags` | List available models (Ollama format) |
 | GET | `/api/version` | Ollama-compatible version info |
 | POST | `/v1/chat/completions` | OpenAI-compatible chat |

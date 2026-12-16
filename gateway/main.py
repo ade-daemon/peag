@@ -25,6 +25,8 @@ from learning import count, kind_of, learned_tier
 from tiers import ladder, smallest_running, stand_in, tier_above, tier_for
 from escalation import answered_wrong, recent, record_escalation, remember, reply_problem, who_asks
 import learning
+import calibration
+from sandbox import run_python
 
 logging.basicConfig(
     level=logging.INFO,
@@ -358,6 +360,85 @@ async def forget_learned():
     except Exception as e:
         raise HTTPException(status_code=503, detail=f"Couldn't forget: Redis isn't answering ({e})")
     return {"forgotten": True}
+
+
+# ── Calibration: the level each tier really answers at (calibration.py) ───────
+_calibrating: asyncio.Task | None = None
+
+
+async def _calibration_ask(tier: str, model: str, messages: list, max_tokens: int) -> str:
+    await ensure_warm(tier)
+    async with model_client(tier) as http:
+        reply = await http.post(f"{model_url(tier)}/v1/chat/completions", json={
+            "model": model, "messages": messages, "max_tokens": max_tokens,
+            "temperature": 0, "seed": 0, "stream": False,
+        })
+    if reply.status_code != 200:
+        raise ModelUnavailable(f"Model '{tier}' answered {reply.status_code}: {reply.text[:300]}")
+    return reply.json()["choices"][0]["message"].get("content") or ""
+
+
+async def _calibration_room(tier: str) -> None:
+    """Start the tier; if it doesn't fit, stop the other tiers that nobody is using."""
+    try:
+        await ensure_warm(tier)
+    except ModelDoesntFit:
+        if not await make_room_for(tier, only_below=False):
+            raise
+
+
+class CalibrateRequest(BaseModel):
+    tiers: list[str] = []   # all of them if empty
+    fresh: bool = False     # ask again, even models measured before
+
+
+def _calibration_status(replies: bool = False) -> dict:
+    status = calibration.last_status() or {"state": "never"}
+    if status["state"] == "running" and (_calibrating is None or _calibrating.done()):
+        status["state"] = "interrupted"  # the gateway restarted; starting again carries on
+    if replies and status.get("version"):
+        cases = {c.id: c for c in calibration.load_cases()[0]}
+        for entry in status.get("tiers", []):
+            kept = calibration.results(entry["model"], status["version"])
+            entry["failures"] = [
+                {"id": case_id, "level": cases[case_id].level, "why": r["why"], "reply": r["reply"]}
+                for case_id, r in kept.items() if not r["passed"] and case_id in cases
+            ]
+    return status
+
+
+@app.post("/v1/calibrate")
+async def start_calibration(body: CalibrateRequest = CalibrateRequest()):
+    """Measure the level of each tier (or the ones named) on this machine. Takes a while: see GET."""
+    global _calibrating
+    if _calibrating and not _calibrating.done():
+        raise HTTPException(status_code=409, detail="A calibration is already running. See GET /v1/calibrate.")
+    tiers = ladder(await asyncio.to_thread(list_model_configs))
+    unknown = set(body.tiers) - {t.name for t in tiers}
+    if unknown:
+        raise HTTPException(status_code=404, detail=f"There is no tier {', '.join(sorted(unknown))}.")
+    chosen = [(t.name, t.model, t.level) for t in tiers if not body.tiers or t.name in body.tiers]
+    run = calibration.Calibration(chosen, _calibration_ask, run_python, _calibration_room, fresh=body.fresh)
+    run.save()
+    _calibrating = asyncio.create_task(run.run())
+    logger.info(f"Calibrating {', '.join(t[0] for t in chosen)}")
+    return run.status
+
+
+@app.get("/v1/calibrate")
+async def calibration_status(replies: bool = False):
+    """The last calibration: its state, and each tier's level and results by level.
+    With replies=true, also the cases each tier failed, with its replies."""
+    return await asyncio.to_thread(_calibration_status, replies)
+
+
+@app.delete("/v1/calibrate")
+async def stop_calibration():
+    """Stop the calibration that is running. What it measured is kept: starting again carries on."""
+    if _calibrating and not _calibrating.done():
+        _calibrating.cancel()
+        await asyncio.wait({_calibrating})
+    return await asyncio.to_thread(_calibration_status)
 
 
 @app.get("/v1/models")

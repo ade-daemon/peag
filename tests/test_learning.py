@@ -170,40 +170,8 @@ def test_seeing_and_forgetting_need_a_key(gateway):
 # ── peag learned ─────────────────────────────────────────────────────────────
 
 @pytest.fixture
-def peag_learned(tmp_path, gateway):
-    """The real `peag learned`, talking to this gateway, served on localhost:8000 as in its pod."""
-    import subprocess
-    import sys
-    import threading
-    import time
-
-    import uvicorn
-
-    import main
-    from test_install_files import FAKE_GATEWAY, REPO
-
-    server = uvicorn.Server(uvicorn.Config(main.app, host="127.0.0.1", port=8000, log_level="warning"))
-    server.config.lifespan = "off"  # no idle watcher
-    thread = threading.Thread(target=server.run, daemon=True)
-    thread.start()
-    while not server.started:
-        time.sleep(0.01)
-
-    cli = (REPO / "install.sh").read_text().split("<< 'CLISCRIPT'\n")[1].split("\nCLISCRIPT")[0]
-    (tmp_path / "peag").write_text(cli)
-    (tmp_path / "kubectl").write_text(FAKE_GATEWAY)
-    (tmp_path / "kubectl").chmod(0o755)
-    (tmp_path / "python").symlink_to(sys.executable)
-
-    def run(*args):
-        result = subprocess.run(
-            ["bash", tmp_path / "peag", "learned", *args], capture_output=True, text=True, cwd=tmp_path,
-            env={"PATH": f"{tmp_path}:/usr/bin:/bin", "HOME": str(tmp_path), "PEAG_API_KEYS": "test-key, other"},
-        )
-        return result.returncode, result.stdout + result.stderr
-    yield run
-    server.should_exit = True
-    thread.join(5)
+def peag_learned(peag_cli):
+    return lambda *args: peag_cli("learned", *args)
 
 
 def test_peag_learned_shows_the_counts_and_latest_escalations(peag_learned, chat, redis):

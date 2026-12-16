@@ -1,8 +1,10 @@
 # What level each model really answers at
 
 The levels in `tests/routing_cases.yaml` describe what a request needs. Where a model
-sits on that scale is measured here: a sample of the cases, sent to the model, its
-answers graded by hand.
+sits on that scale was first measured here: a sample of the cases, sent to the model, its
+answers graded by hand. `peag calibrate` now does this on any machine, with tasks that
+grade themselves (`gateway/calibration/cases.yaml`); this hand-graded run is kept as the
+check on it.
 
 ## How
 
@@ -43,8 +45,13 @@ One grader, and 59 cases: a model near a boundary could land either side of it.
 
 ```bash
 peag add-tier large qwen2.5:14b 5          # any models to measure, as tiers
+peag calibrate
+```
+
+To grade by hand as well, `measure.py` collects the answers to this sample:
+
+```bash
 python3 tests/levels/measure.py --key "$(peag key)" --tiers fast,smart,large --one-at-a-time --out answers/
 ```
 
-Then grade `answers/<tier>.json` the same way, and set each model's level in the
-installer's catalogue (`install.sh`) and with `kubectl patch modelconfig`.
+Measured levels for the installer's catalogue go in `install.sh`.

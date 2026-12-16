@@ -60,6 +60,12 @@ class FakeRedis:
         fields[field] = str(int(fields.get(field, 0)) + n)
         return int(fields[field])
 
+    def hget(self, key, field):
+        return self.data.get(key, {}).get(field)
+
+    def hset(self, key, field, value):
+        self.data.setdefault(key, {})[field] = value
+
     def hgetall(self, key):
         return dict(self.data.get(key, {}))
 
@@ -323,3 +329,54 @@ def ask(gateway):
 
 def pending(redis, tier):
     return int(redis.get(f"model:pending:{tier}") or 0)
+
+
+@pytest.fixture
+def served(gateway):
+    """The gateway served on localhost:8000, as in its pod, for what calls it there (peag CLI)."""
+    import time
+    import uvicorn
+
+    server = uvicorn.Server(uvicorn.Config(main.app, host="127.0.0.1", port=8000, log_level="warning", lifespan="off"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    while not server.started:
+        time.sleep(0.01)
+    yield "http://127.0.0.1:8000"
+    server.should_exit = True
+    thread.join(5)
+
+
+FAKE_KUBECTL = """#!/bin/bash
+# `kubectl exec ... deploy/peag-gateway -- cmd` runs cmd here; anything else is noted
+if [ "$1 $2 $3 $4 $5" = "exec -i -n ai deploy/peag-gateway" ] && [ "$6" = "--" ]; then
+  shift 6; exec "$@"
+fi
+echo "kubectl $*" >> "$KUBECTL_LOG"
+"""
+
+
+@pytest.fixture
+def peag_cli(tmp_path, served):
+    """Runs the real `peag` CLI, its kubectl a stand-in that runs gateway commands here."""
+    import subprocess
+    import sys
+    from test_install_files import REPO
+
+    cli = (REPO / "install.sh").read_text().split("<< 'CLISCRIPT'\n")[1].split("\nCLISCRIPT")[0]
+    (tmp_path / "peag").write_text(cli)
+    (tmp_path / "kubectl").write_text(FAKE_KUBECTL)
+    (tmp_path / "kubectl").chmod(0o755)
+    (tmp_path / "python").symlink_to(sys.executable)
+    log = tmp_path / "kubectl.log"
+
+    def run(*args, **env):
+        result = subprocess.run(
+            ["bash", tmp_path / "peag", *args], capture_output=True, text=True, cwd=tmp_path, stdin=subprocess.DEVNULL,
+            env={"PATH": f"{tmp_path}:/usr/bin:/bin", "HOME": str(tmp_path), "PEAG_API_KEYS": "test-key, other",
+                 "KUBECTL_LOG": str(log), "PEAG_POLL_SECONDS": "0.1", **env},
+        )
+        return result.returncode, result.stdout + result.stderr
+    run.kubectl = lambda: log.read_text().splitlines() if log.exists() else []
+    return run
+

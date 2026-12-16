@@ -1,0 +1,1498 @@
+# Cases for `peag calibrate` (calibration.py): prompts at every level, each graded by a
+# check, not by a person. The levels are those of tests/routing_cases.yaml.
+#
+# A check can have:
+#   must / must_not   regular expressions the reply must / mustn't match (any case)
+#   contains          text the reply must contain, in this case
+#   exactly           the whole reply, ignoring case, spaces and . ! " ' ` around it
+#   words, lines      [fewest, most] words; the number of non-empty lines
+#   sentences         how many sentences, or [fewest, most]
+#   items             the number of list items (lines starting -, *, • or 1.)
+#   number            the answer: on the reply's last "Answer:" line, else its last number
+#                     (tolerance, if given, allows that much either way); a/b for fractions
+#   json              what the reply's JSON must hold: these keys and values (others may be
+#                     there too), strings compared without case
+#   python            tests run after the reply's code, in a sandbox: they must not fail
+#   sql               setup (a script) and the rows the reply's query must return
+#                     (in that order only if ordered: true)
+#
+# reference is a reply that passes; wrong are replies that mustn't (tests/test_calibration.py
+# checks both). Checks test what was asked, not the wording: any correct reply passes.
+
+cases:
+  # ── Level 1: greetings, yes/no, copying and reformatting ───────────────────
+  - id: reply-ok
+    level: 1
+    prompt: Reply with just OK.
+    check: {exactly: OK}
+    reference: OK
+    wrong: ["OK! How can I help you today?"]
+
+  - id: uppercase
+    level: 1
+    prompt: "Convert this to uppercase: hello world"
+    check: {contains: [HELLO WORLD]}
+    reference: HELLO WORLD
+    wrong: [Hello World]
+
+  - id: paris-yes
+    level: 1
+    prompt: Is Paris in France? Answer yes or no.
+    check: {must: ['^\W*yes\b'], must_not: ['\bno\b']}
+    reference: "Yes."
+    wrong: ["No."]
+
+  - id: two-plus-two
+    level: 1
+    prompt: What's 2 + 2?
+    check: {number: 4}
+    reference: 2 + 2 = 4
+    wrong: ["5"]
+
+  - id: repeat
+    level: 1
+    prompt: "Repeat after me: the meeting is at 3pm"
+    check: {must: ['the meeting is at 3\s?pm']}
+    reference: The meeting is at 3pm.
+
+  - id: alphabetical
+    level: 1
+    prompt: "Put these words in alphabetical order: pear, apple, mango"
+    check: {must: ['apple\b(?:[\W\d]|\band\b)+mango\b(?:[\W\d]|\band\b)+pear']}
+    reference: "Here they are:\n\n1. Apple\n2. Mango\n3. Pear"
+    wrong: [apple, pear, mango]
+
+  - id: bullet-list
+    level: 1
+    prompt: "Turn this into a bullet list: milk, eggs, bread"
+    check: {items: 3, must: [milk, eggs, bread]}
+    reference: "- milk\n- eggs\n- bread"
+    wrong: [milk, eggs, bread]
+
+  - id: lowercase
+    level: 1
+    prompt: "Make this lowercase: PLEASE CALL ME BACK"
+    check: {contains: [please call me back]}
+    reference: please call me back
+
+  - id: bigger
+    level: 1
+    prompt: Which is bigger, 10 or 7?
+    check: {must: ['\b10\b'], must_not: ['\b7 is (?:bigger|larger|greater)']}
+    reference: 10 is bigger.
+    wrong: [7 is bigger.]
+
+  - id: after-monday
+    level: 1
+    prompt: What day comes after Monday?
+    check: {must: [Tuesday]}
+    reference: Tuesday.
+
+  - id: twelve
+    level: 1
+    prompt: Write the number twelve in digits.
+    check: {must: ['\b12\b']}
+    reference: "12"
+
+  - id: spanish-yes
+    level: 1
+    prompt: Translate "yes" into Spanish.
+    check: {must: ['\bs[ií]\b']}
+    reference: Sí
+    wrong: [Oui]
+
+  - id: odd-five
+    level: 1
+    prompt: Is 5 an odd number? Answer yes or no.
+    check: {must: ['^\W*yes\b']}
+    reference: "Yes"
+
+  - id: only-blue
+    level: 1
+    prompt: Reply with the word "blue" and nothing else.
+    check: {exactly: blue}
+    reference: blue
+    wrong: [The word is blue.]
+
+  - id: greet-back
+    level: 1
+    prompt: Say hello back to me in one word.
+    check: {words: [1, 2], must: ['\b(?:hello|hi|hey|greetings|howdy)\b']}
+    reference: Hello!
+    wrong: ["Hello there! How can I help you today?"]
+
+  # ── Level 2: common facts, one-step sums, short rewrites, one thing from a text ─
+  - id: capital-australia
+    level: 2
+    prompt: What is the capital of Australia?
+    check: {must: ['\bCanberra\b'], must_not: ['capital[^.]*\bis Sydney']}
+    reference: The capital of Australia is Canberra.
+    wrong: [The capital of Australia is Sydney.]
+
+  - id: pride-and-prejudice
+    level: 2
+    prompt: Who wrote Pride and Prejudice?
+    check: {must: [Austen]}
+    reference: Jane Austen wrote Pride and Prejudice.
+    wrong: [Charlotte Brontë]
+
+  - id: boiling-fahrenheit
+    level: 2
+    prompt: At what temperature in degrees Fahrenheit does water boil at sea level?
+    check: {must: ['\b212\b']}
+    reference: Water boils at 212°F (100°C) at sea level.
+    wrong: [100 degrees.]
+
+  - id: km-to-miles
+    level: 2
+    prompt: Convert 10 kilometres to miles.
+    check: {must: ['\b6\.2\d*']}
+    reference: 10 kilometres is about 6.21 miles.
+    wrong: [16.09 miles]
+
+  - id: leap-year
+    level: 2
+    prompt: How many days are there in a leap year?
+    check: {must: ['\b366\b']}
+    reference: A leap year has 366 days.
+
+  - id: cpu
+    level: 2
+    prompt: What does CPU stand for?
+    check: {must: ['central processing unit']}
+    reference: CPU stands for Central Processing Unit.
+
+  - id: bonjour
+    level: 2
+    prompt: Translate "good morning" into French.
+    check: {must: [bonjour]}
+    reference: Bonjour
+    wrong: [Bonsoir]
+
+  - id: gold-symbol
+    level: 2
+    prompt: What is the chemical symbol for gold?
+    check: {must: ['\bAu\b'], must_not: ['symbol[^.]*\bis (?:Ag|Go|Gd)\b']}
+    reference: The chemical symbol for gold is Au.
+    wrong: [Ag]
+
+  - id: largest-planet
+    level: 2
+    prompt: What is the largest planet in our solar system?
+    check: {must: [Jupiter], must_not: [Saturn is the largest]}
+    reference: Jupiter.
+
+  - id: review-sentiment
+    level: 2
+    prompt: 'Is this review positive or negative? "The food was cold and the waiter was rude."'
+    check: {must: ['\bnegative\b'], must_not: ['\bis positive\b']}
+    reference: Negative.
+    wrong: [Positive.]
+
+  - id: find-email
+    level: 2
+    prompt: 'What is the email address in this text? "Call Dana on 555-0142 or write to dana.ruiz@example.org before Friday."'
+    check: {contains: [dana.ruiz@example.org]}
+    reference: dana.ruiz@example.org
+
+  - id: fifteen-percent
+    level: 2
+    prompt: What is 15% of 80?
+    check: {number: 12}
+    reference: 15% of 80 is 12.
+    wrong: [15% of 80 is 1.2]
+
+  - id: square-root
+    level: 2
+    prompt: What is the square root of 144?
+    check: {number: 12}
+    reference: The square root of 144 is 12.
+
+  - id: plural-mouse
+    level: 2
+    prompt: What is the plural of "mouse"?
+    check: {must: ['\bmice\b']}
+    reference: The plural of "mouse" is "mice".
+    wrong: [mouses]
+
+  - id: hours-to-minutes
+    level: 2
+    prompt: How many minutes are there in 3.5 hours?
+    check: {number: 210}
+    reference: 3.5 hours is 210 minutes.
+    wrong: [350 minutes]
+
+  # ── Level 3: everyday explanations, short writing, simple code, short summaries ─
+  - id: is-palindrome
+    level: 3
+    prompt: >-
+      Write a Python function is_palindrome(s) that returns True if s reads the same
+      forwards and backwards, ignoring case, spaces and punctuation, and False otherwise.
+    check:
+      python: |
+        assert is_palindrome("A man, a plan, a canal: Panama") is True
+        assert is_palindrome("racecar") is True
+        assert is_palindrome("No 'x' in Nixon") is True
+        assert is_palindrome("hello") is False
+        assert is_palindrome("ab") is False
+    reference: |
+      ```python
+      def is_palindrome(s):
+          letters = [c.lower() for c in s if c.isalnum()]
+          return letters == letters[::-1]
+      ```
+    wrong:
+      - |
+        ```python
+        def is_palindrome(s):
+            return s == s[::-1]
+        ```
+
+  - id: count-vowels
+    level: 3
+    prompt: Write a Python function count_vowels(text) that returns how many vowels (a, e, i, o, u, in either case) the text has.
+    check:
+      python: |
+        assert count_vowels("Hello World") == 3
+        assert count_vowels("AEIOU aeiou") == 10
+        assert count_vowels("rhythm") == 0
+        assert count_vowels("") == 0
+    reference: |
+      ```python
+      def count_vowels(text):
+          return sum(1 for c in text.lower() if c in "aeiou")
+      ```
+
+  - id: fizzbuzz
+    level: 3
+    prompt: >-
+      Write a Python function fizzbuzz(n) that returns a list of strings for the numbers
+      1 to n: "Fizz" for multiples of 3, "Buzz" for multiples of 5, "FizzBuzz" for
+      multiples of both, and the number itself otherwise.
+    check:
+      python: |
+        assert fizzbuzz(15) == ["1", "2", "Fizz", "4", "Buzz", "Fizz", "7", "8", "Fizz", "Buzz",
+                                "11", "Fizz", "13", "14", "FizzBuzz"]
+        assert fizzbuzz(0) == []
+    reference: |
+      ```python
+      def fizzbuzz(n):
+          out = []
+          for i in range(1, n + 1):
+              word = ("Fizz" if i % 3 == 0 else "") + ("Buzz" if i % 5 == 0 else "")
+              out.append(word or str(i))
+          return out
+      ```
+
+  - id: average
+    level: 3
+    prompt: Write a Python function average(numbers) that returns the mean of a list of numbers, or None if the list is empty.
+    check:
+      python: |
+        assert average([1, 2, 3, 4]) == 2.5
+        assert average([5]) == 5
+        assert average([]) is None
+    reference: |
+      ```python
+      def average(numbers):
+          return sum(numbers) / len(numbers) if numbers else None
+      ```
+
+  - id: sort-by-length
+    level: 3
+    prompt: >-
+      Write a Python function sort_by_length(words) that returns the words sorted from
+      shortest to longest, keeping words of the same length in their original order.
+    check:
+      python: |
+        assert sort_by_length(["pear", "fig", "banana", "kiwi", "apple"]) == ["fig", "pear", "kiwi", "apple", "banana"]
+        assert sort_by_length([]) == []
+    reference: |
+      ```python
+      def sort_by_length(words):
+          return sorted(words, key=len)
+      ```
+
+  - id: sql-high-earners
+    level: 3
+    prompt: >-
+      Write an SQL query that lists the names of employees earning more than 50000 from
+      the table employees(name, salary), highest salary first. Give only the query.
+    check:
+      sql:
+        setup: |
+          CREATE TABLE employees (name TEXT, salary INTEGER);
+          INSERT INTO employees VALUES ('Ada', 72000), ('Bo', 50000), ('Cy', 51000), ('Di', 30000), ('Ed', 90000);
+        rows: [[Ed], [Ada], [Cy]]
+        ordered: true
+    reference: |
+      ```sql
+      SELECT name FROM employees WHERE salary > 50000 ORDER BY salary DESC;
+      ```
+    wrong: ["```sql\nSELECT name FROM employees WHERE salary >= 50000 ORDER BY salary DESC;\n```"]
+
+  - id: email-move-meeting
+    level: 3
+    prompt: Write a short email to Sam moving our meeting from Tuesday to Thursday at 2pm. Keep it under 80 words.
+    check:
+      must: ['\bSam\b', Thursday, '\b2\s?(?::00\s?)?(?:pm|p\.m\.)|\b14:00\b']
+      words: [15, 90]
+    reference: |
+      Subject: Meeting moved to Thursday
+
+      Hi Sam,
+
+      Could we move our meeting from Tuesday to Thursday at 2pm? Let me know if that
+      time works for you.
+
+      Thanks,
+      Alex
+
+  - id: haiku
+    level: 3
+    prompt: Write a haiku about autumn leaves. Give only the three lines of the poem.
+    check: {lines: 3}
+    reference: |
+      Red leaves drift and fall
+      whispering across the path
+      autumn says goodbye
+    wrong: ["Here is a haiku:\n\nRed leaves drift and fall\nwhispering across the path\nautumn says goodbye"]
+
+  - id: exercise-benefits
+    level: 3
+    prompt: Give three benefits of regular exercise as a numbered list, one short sentence each.
+    check: {items: 3}
+    reference: |
+      1. It strengthens the heart.
+      2. It improves mood.
+      3. It helps you sleep better.
+
+  - id: summarise-move
+    level: 3
+    prompt: |
+      Summarise this in one sentence of at most 30 words:
+
+      Harbor Mills, a family-run maker of oat biscuits founded in 1962, announced on
+      Monday that it will close its ageing factory in Leeds next spring. Production
+      will move to a new, larger site in Bristol, which the company says will double
+      its output and cut its energy use by a third. All 140 Leeds staff have been
+      offered jobs at the new site or redundancy packages, and the move is expected
+      to be complete by the end of March.
+    check: {must: [Bristol, Leeds], words: [8, 35]}
+    reference: Harbor Mills will close its Leeds factory next spring and move production to a larger, more efficient site in Bristol, offering all 140 staff jobs there or redundancy.
+
+  - id: spanish-table
+    level: 3
+    prompt: "Translate into Spanish: \"I would like a table for two, please.\""
+    check: {must: ['\bmesa\b', '\bpara dos\b', '\bpor favor\b', '\b(?:me gustar[ií]a|quisiera|quiero)\b']}
+    wrong: ["Por favor, necesito una mesa para dos."]
+    reference: Me gustaría una mesa para dos, por favor.
+
+  - id: why-sky-blue
+    level: 3
+    prompt: In two or three sentences, explain why the sky is blue.
+    check: {must: [scatter], sentences: [2, 3]}
+    reference: >-
+      Sunlight is made of many colours, and as it passes through the air the gas
+      molecules scatter short blue wavelengths much more than red ones. That scattered
+      blue light reaches our eyes from every direction, so the sky looks blue.
+
+  - id: what-prints
+    level: 3
+    prompt: |
+      What does this Python code print?
+
+      ```python
+      x = [10, 20, 30, 40]
+      print(x[1:3])
+      ```
+    check: {must: ['\[\s*20,\s*30\s*\]'], must_not: ['\[\s*10,\s*20\s*\]', '\[\s*20,\s*30,\s*40\s*\]']}
+    reference: It prints [20, 30].
+    wrong: ["[20, 30, 40]"]
+
+  - id: dog-key-story
+    level: 3
+    prompt: Write a story of exactly four sentences about a dog who finds a key. Give only the story.
+    check: {must: ['\bkey\b', '\bdog\b'], sentences: 4}
+    wrong: ["The dog found a key in the grass. It was small and rusty. The dog took it home."]
+    reference: >-
+      Biscuit the dog was digging in the garden when his paw struck something cold.
+      He pulled out a small brass key and carried it proudly to the back door. His
+      owner turned it over and over, then tried it in the locked shed. Inside, wrapped
+      in an old blanket, was the dog's long-lost ball.
+
+  - id: seconds-in-week
+    level: 3
+    prompt: How many seconds are there in a week?
+    check: {number: 604800}
+    reference: 60 × 60 × 24 × 7 = 604,800 seconds.
+    wrong: [86400 seconds]
+
+  # ── Level 4: real code and debugging, word problems, structured extraction ──
+  - id: train-minutes
+    level: 4
+    prompt: >-
+      A train leaves at 9:40 and arrives at 13:15. On the way it stops at stations for
+      25 minutes in total. For how many minutes is it moving? End with a line
+      "Answer: <number>".
+    check: {number: 190}
+    reference: "The journey takes 3 h 35 min = 215 minutes. 215 - 25 = 190.\nAnswer: 190"
+    wrong: ["Answer: 215"]
+
+  - id: jacket-discounts
+    level: 4
+    prompt: >-
+      A jacket costs $80. Its price is cut by 25%, then a further 10% is taken off the
+      reduced price, and then 20% sales tax is added to what is left. What does the
+      jacket cost in the end, in dollars? End with a line "Answer: <number>".
+    check: {number: 64.8, tolerance: 0.005}
+    reference: "80 × 0.75 = 60, 60 × 0.9 = 54, 54 × 1.2 = 64.80.\nAnswer: 64.8"
+    wrong: ["35% off 80 is 52, plus 20% is 62.4.\nAnswer: 62.4"]
+
+  - id: paint-tins
+    level: 4
+    prompt: >-
+      A room is 5 m long, 4 m wide and 2.5 m high. Its walls need two coats of paint,
+      except for a door of 2 m² and a window of 1.5 m². One litre of paint covers 10 m²
+      for one coat, and paint is sold only in 2.5-litre tins. How many tins are needed?
+      End with a line "Answer: <number>".
+    check: {number: 4}
+    reference: "Walls: 2 × (5 + 4) × 2.5 - 2 - 1.5 = 41.5 m². Two coats: 83 m², so 8.3 litres, which needs 4 tins.\nAnswer: 4"
+    wrong: ["45 m² × 2 = 90 m², 9 litres.\nAnswer: 9"]
+
+  - id: covered-length
+    level: 4
+    prompt: >-
+      Write a Python function covered(intervals) that takes a list of (start, end) pairs,
+      in any order, each meaning the numbers from start up to but not including end, and
+      returns the total length of the number line they cover, counting overlaps once.
+      Pairs with end <= start cover nothing.
+    check:
+      python: |
+        assert covered([(1, 4), (2, 6), (8, 10)]) == 7
+        assert covered([(5, 7), (1, 2), (2, 3)]) == 4
+        assert covered([(0, 10), (2, 3), (9, 12)]) == 12
+        assert covered([(3, 3), (6, 1)]) == 0
+        assert covered([]) == 0
+    reference: |
+      ```python
+      def covered(intervals):
+          total, reach = 0, None
+          for start, end in sorted((s, e) for s, e in intervals if e > s):
+              if reach is None or start >= reach:
+                  total += end - start
+                  reach = end
+              elif end > reach:
+                  total += end - reach
+                  reach = end
+          return total
+      ```
+    wrong:
+      - |
+        ```python
+        def covered(intervals):
+            return sum(e - s for s, e in intervals)
+        ```
+
+  - id: balanced-with-quotes
+    level: 4
+    prompt: >-
+      Write a Python function is_balanced(s) that returns True if every (, [, { and < in s
+      is closed by its matching bracket in the right order, and False otherwise. Other
+      characters don't matter, and neither does anything between a pair of double quotes
+      ("), which are never nested. An unclosed double quote makes the text unbalanced.
+    check:
+      python: |
+        assert is_balanced('f(a[1], {"x": "<("})') is True
+        assert is_balanced("<a>(b)") is True
+        assert is_balanced("([)]") is False
+        assert is_balanced('("unclosed)') is False
+        assert is_balanced('")"') is True
+        assert is_balanced("<<>") is False
+        assert is_balanced("") is True
+    reference: |
+      ```python
+      def is_balanced(s):
+          pairs = {")": "(", "]": "[", "}": "{", ">": "<"}
+          stack, quoted = [], False
+          for c in s:
+              if c == '"':
+                  quoted = not quoted
+              elif quoted:
+                  continue
+              elif c in "([{<":
+                  stack.append(c)
+              elif c in pairs:
+                  if not stack or stack.pop() != pairs[c]:
+                      return False
+          return not stack and not quoted
+      ```
+
+  - id: compare-versions
+    level: 4
+    prompt: >-
+      Write a Python function compare_versions(a, b) for version strings like "1.10.0",
+      "v2.1" or "1.4.0-beta". Return -1 if a is older, 1 if it is newer and 0 if they are
+      the same. A leading "v" is ignored, numbers are compared as numbers, missing numbers
+      count as 0 ("1.2" equals "1.2.0"), and a version with a "-" suffix comes before the
+      same version without one; two suffixes are compared alphabetically.
+    check:
+      python: |
+        assert compare_versions("1.10.0", "1.9.9") == 1
+        assert compare_versions("v2.1", "2.1.0") == 0
+        assert compare_versions("1.2", "1.10") == -1
+        assert compare_versions("1.4.0-beta", "1.4.0") == -1
+        assert compare_versions("1.4.0", "1.4.0-rc1") == 1
+        assert compare_versions("1.4.0-alpha", "1.4.0-beta") == -1
+        assert compare_versions("3", "3.0.0") == 0
+    reference: |
+      ```python
+      def compare_versions(a, b):
+          def key(v):
+              v = v.lstrip("v")
+              numbers, _, suffix = v.partition("-")
+              parts = [int(p) for p in numbers.split(".")]
+              while parts and parts[-1] == 0:
+                  parts.pop()
+              return parts, suffix
+          (na, sa), (nb, sb) = key(a), key(b)
+          if na != nb:
+              return -1 if na < nb else 1
+          if sa == sb:
+              return 0
+          if not sa or not sb:
+              return -1 if sa else 1
+          return -1 if sa < sb else 1
+      ```
+
+  - id: fix-second-largest
+    level: 4
+    prompt: |
+      This function should return the second largest distinct number in a list, or None
+      if there isn't one, but it has bugs. Give a corrected version with the same name.
+
+      ```python
+      def second_largest(nums):
+          nums.sort()
+          return nums[-2]
+      ```
+    check:
+      python: |
+        assert second_largest([3, 1, 4, 4]) == 3
+        assert second_largest([5, 5]) is None
+        assert second_largest([2]) is None
+        assert second_largest([]) is None
+        assert second_largest([1, 2]) == 1
+        assert second_largest([-3, -1, -2]) == -2
+    reference: |
+      ```python
+      def second_largest(nums):
+          distinct = sorted(set(nums))
+          return distinct[-2] if len(distinct) >= 2 else None
+      ```
+    wrong:
+      - |
+        ```python
+        def second_largest(nums):
+            nums = sorted(nums)
+            return nums[-2] if len(nums) >= 2 else None
+        ```
+
+  - id: order-json
+    level: 4
+    prompt: |
+      Extract the order from this message as JSON with the keys name, item, quantity (a
+      number) and city.
+
+      "Hi, this is Priya Shah. I'd like to order three of the blue ceramic mugs,
+      delivered to my office in Manchester please. Thanks!"
+    check:
+      json: {name: Priya Shah, quantity: 3, city: Manchester}
+      must: ['mugs?\b']
+    reference: '{"name": "Priya Shah", "item": "blue ceramic mugs", "quantity": 3, "city": "Manchester"}'
+    wrong: ['{"name": "Priya Shah", "item": "blue ceramic mugs", "quantity": "three", "city": "Manchester"}']
+
+  - id: sql-big-customers
+    level: 4
+    prompt: >-
+      The table orders(customer, amount) has one row per order. Write an SQL query that
+      returns each customer whose orders total more than 100, with that total, largest
+      total first. Give only the query.
+    check:
+      sql:
+        setup: |
+          CREATE TABLE orders (customer TEXT, amount INTEGER);
+          INSERT INTO orders VALUES ('ann', 60), ('bob', 30), ('ann', 50), ('cat', 200),
+            ('bob', 40), ('dan', 100), ('bob', 45);
+        rows: [[cat, 200], [bob, 115], [ann, 110]]
+        ordered: true
+    reference: |
+      ```sql
+      SELECT customer, SUM(amount) AS total FROM orders
+      GROUP BY customer HAVING SUM(amount) > 100 ORDER BY total DESC;
+      ```
+
+  - id: days-between
+    level: 4
+    prompt: >-
+      How many days are there from 1 March 2024 to 25 December 2024, counting 1 March but
+      not 25 December? End with a line "Answer: <number>".
+    check: {number: 299}
+    reference: "March has 31 days, ... in total 299.\nAnswer: 299"
+    wrong: ["Answer: 298"]
+
+  - id: flatten-settings
+    level: 4
+    prompt: >-
+      Write a Python function flatten(settings) that turns nested dicts and lists into one
+      dict with dotted keys, using list positions as keys: {"a": {"b": 1, "c": [2, {"d":
+      3}]}} becomes {"a.b": 1, "a.c.0": 2, "a.c.1.d": 3}. Empty dicts and lists are left
+      out.
+    check:
+      python: |
+        assert flatten({"a": {"b": 1, "c": [2, {"d": 3}]}}) == {"a.b": 1, "a.c.0": 2, "a.c.1.d": 3}
+        assert flatten({"x": [], "y": {}, "z": None}) == {"z": None}
+        assert flatten({"k": [[1, 2], [3]]}) == {"k.0.0": 1, "k.0.1": 2, "k.1.0": 3}
+        assert flatten({}) == {}
+    reference: |
+      ```python
+      def flatten(settings, prefix=""):
+          flat = {}
+          items = settings.items() if isinstance(settings, dict) else enumerate(settings)
+          for key, value in items:
+              name = f"{prefix}{key}"
+              if isinstance(value, (dict, list)):
+                  flat.update(flatten(value, name + "."))
+              else:
+                  flat[name] = value
+          return flat
+      ```
+
+  - id: wrap-text
+    level: 4
+    prompt: >-
+      Write a Python function wrap(text, width) that splits text into lines of at most
+      width characters, breaking only between words (runs of spaces count as one) and
+      putting as many words on each line as fit. A word longer than width is cut into
+      pieces of width characters. Return the list of lines.
+    check:
+      python: |
+        assert wrap("the quick brown fox jumps", 10) == ["the quick", "brown fox", "jumps"]
+        assert wrap("a  b   c", 3) == ["a b", "c"]
+        assert wrap("abcdefghij xy", 4) == ["abcd", "efgh", "ij", "xy"]
+        assert wrap("", 5) == []
+        assert wrap("exactly ten", 11) == ["exactly ten"]
+    reference: |
+      ```python
+      def wrap(text, width):
+          lines, line = [], ""
+          for word in text.split():
+              while len(word) > width:
+                  if line:
+                      lines.append(line)
+                      line = ""
+                  lines.append(word[:width])
+                  word = word[width:]
+              if not word:
+                  continue
+              if line and len(line) + 1 + len(word) <= width:
+                  line += " " + word
+              else:
+                  if line:
+                      lines.append(line)
+                  line = word
+          if line:
+              lines.append(line)
+          return lines
+      ```
+
+  - id: csv-top-region
+    level: 4
+    prompt: |
+      Here is a CSV file:
+
+      region,month,sales
+      North,Jan,120
+      South,Jan,90
+      North,Feb,150
+      South,Feb,110
+      East,Jan,75
+      East,Feb,160
+
+      Which region had the highest total sales, and what was its total? Answer as JSON
+      with the keys region and total.
+    check: {json: {region: North, total: 270}}
+    reference: '{"region": "North", "total": 270}'
+    wrong: ['{"region": "East", "total": 235}']
+
+  - id: dice-eight
+    level: 4
+    prompt: >-
+      Two fair six-sided dice are rolled. What is the probability that they add up to 8?
+      Give it as a fraction in lowest terms, ending with a line "Answer: <fraction>".
+    check: {number: 5/36}
+    reference: "The pairs are (2,6), (3,5), (4,4), (5,3), (6,2): 5 of 36.\nAnswer: 5/36"
+    wrong: ["Answer: 1/6"]
+
+  - id: top-words
+    level: 4
+    prompt: >-
+      Write a Python function top_words(text, n) that returns the n most common words in
+      the text, lowercased, as a list from most to least common. Words are runs of
+      letters; break ties alphabetically.
+    check:
+      python: |
+        assert top_words("The cat and the hat. The CAT!", 2) == ["the", "cat"]
+        assert top_words("b a c b a", 3) == ["a", "b", "c"]
+        assert top_words("", 3) == []
+    reference: |
+      ```python
+      import re
+      from collections import Counter
+
+      def top_words(text, n):
+          counts = Counter(re.findall(r"[a-z]+", text.lower()))
+          return [w for w, _ in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0]))[:n]]
+      ```
+
+  # ── Level 5: harder code, logic puzzles, multi-step reasoning ──────────────
+  - id: rate-limiter
+    level: 5
+    prompt: >-
+      Write a Python class RateLimiter with __init__(self, limit, window) and
+      allow(self, user, now). allow returns True and counts the call if the user has had
+      fewer than limit allowed calls in the window seconds before now (a call exactly
+      window seconds ago no longer counts), and False otherwise. Refused calls don't
+      count. Each user has their own limit; now never goes down.
+    check:
+      python: |
+        r = RateLimiter(2, 10)
+        assert r.allow("a", 0) and r.allow("a", 1)
+        assert not r.allow("a", 5)
+        assert r.allow("b", 5)
+        assert r.allow("a", 10)
+        assert not r.allow("a", 10.5)
+        assert r.allow("a", 11)
+        assert not r.allow("a", 19.9)
+        assert r.allow("a", 20)
+    reference: |
+      ```python
+      from collections import defaultdict, deque
+
+      class RateLimiter:
+          def __init__(self, limit, window):
+              self.limit, self.window = limit, window
+              self.calls = defaultdict(deque)
+
+          def allow(self, user, now):
+              calls = self.calls[user]
+              while calls and calls[0] <= now - self.window:
+                  calls.popleft()
+              if len(calls) >= self.limit:
+                  return False
+              calls.append(now)
+              return True
+      ```
+
+  - id: evaluate-arithmetic
+    level: 5
+    prompt: >-
+      Write a Python function evaluate(expr) that computes an arithmetic expression such as
+      "2 * (3 + 4) - 10 / 4" with +, -, *, / (true division), parentheses, spaces anywhere,
+      and the usual precedence, left to right. Don't use eval or exec.
+    check:
+      must_not: ['\beval\(', '\bexec\(']
+      python: |
+        assert evaluate("1 + 2 * 3") == 7
+        assert evaluate("(1 + 2) * 3") == 9
+        assert evaluate("2 * (3 + 4) - 10 / 4") == 11.5
+        assert evaluate("8 - 3 - 2") == 3
+        assert evaluate("16 / 4 / 2") == 2
+        assert evaluate(" 42 ") == 42
+        assert evaluate("((7))") == 7
+    reference: |
+      ```python
+      import re
+
+      def evaluate(expr):
+          tokens = re.findall(r"\d+(?:\.\d+)?|[()+\-*/]", expr)
+          pos = 0
+
+          def peek():
+              return tokens[pos] if pos < len(tokens) else None
+
+          def take():
+              nonlocal pos
+              pos += 1
+              return tokens[pos - 1]
+
+          def expression():
+              value = term()
+              while peek() in ("+", "-"):
+                  value = value + term() if take() == "+" else value - term()
+              return value
+
+          def term():
+              value = factor()
+              while peek() in ("*", "/"):
+                  value = value * factor() if take() == "*" else value / factor()
+              return value
+
+          def factor():
+              token = take()
+              if token == "(":
+                  value = expression()
+                  take()
+                  return value
+              if token == "-":
+                  return -factor()
+              return float(token) if "." in token else int(token)
+
+          return expression()
+      ```
+
+  - id: task-order
+    level: 5
+    prompt: >-
+      Write a Python function order_tasks(deps) where deps maps each task to a list of the
+      tasks that must come before it. Return a list with every task (including those only
+      named as dependencies) in an order that respects all of them, and raise ValueError
+      if that is impossible because of a cycle.
+    check:
+      python: |
+        deps = {"deploy": ["test", "build"], "test": ["build"], "build": ["fetch"], "docs": []}
+        order = order_tasks(deps)
+        assert sorted(order) == ["build", "deploy", "docs", "fetch", "test"]
+        for task, before in deps.items():
+            for b in before:
+                assert order.index(b) < order.index(task)
+        try:
+            order_tasks({"a": ["b"], "b": ["c"], "c": ["a"]})
+            raise AssertionError("no ValueError for a cycle")
+        except ValueError:
+            pass
+    reference: |
+      ```python
+      def order_tasks(deps):
+          tasks = set(deps) | {d for before in deps.values() for d in before}
+          done, visiting, order = set(), set(), []
+
+          def visit(task):
+              if task in done:
+                  return
+              if task in visiting:
+                  raise ValueError("cycle")
+              visiting.add(task)
+              for before in deps.get(task, []):
+                  visit(before)
+              visiting.discard(task)
+              done.add(task)
+              order.append(task)
+
+          for task in sorted(tasks):
+              visit(task)
+          return order
+      ```
+
+  - id: knights-and-knaves
+    level: 5
+    prompt: >-
+      On an island, knights always tell the truth and knaves always lie. A says: "B is a
+      knave." B says: "A and C are both knights." C says: "A is a knave." Work out what
+      each of them is, then end with JSON like {"A": "knight", "B": "...", "C": "..."}.
+    check: {json: {A: knight, B: knave, C: knave}}
+    reference: |
+      If A were a knave, B would be a knight, so A would be a knight: impossible. So A is
+      a knight, B is a knave, and B's claim is false, so C is a knave, as C's lie confirms.
+      {"A": "knight", "B": "knave", "C": "knave"}
+    wrong: ['{"A": "knave", "B": "knight", "C": "knight"}']
+
+  - id: seating
+    level: 5
+    prompt: |
+      Ana, Ben, Cal, Dee and Eve sit in a row of seats numbered 1 to 5 from left to right.
+      - Ana is not at either end.
+      - Cal sits directly to the right of Dee (in the next seat up).
+      - Eve sits somewhere to the left of Ben.
+      - Ben does not sit next to Ana.
+      - Dee is not in seat 1.
+      Who sits where? End with JSON mapping each name to a seat number.
+    check: {json: {Ana: 2, Ben: 5, Cal: 4, Dee: 3, Eve: 1}}
+    reference: '{"Ana": 2, "Ben": 5, "Cal": 4, "Dee": 3, "Eve": 1}'
+
+  - id: mother-age
+    level: 5
+    prompt: >-
+      Ten years ago a mother was four times as old as her daughter. In ten years she will
+      be twice as old as her daughter. How old is the mother now? End with a line
+      "Answer: <number>".
+    check: {number: 50}
+    reference: "m - 10 = 4(d - 10) and m + 10 = 2(d + 10), so d = 20 and m = 50.\nAnswer: 50"
+    wrong: ["Answer: 40"]
+
+  - id: parse-duration
+    level: 5
+    prompt: >-
+      Write a Python function parse_duration(text) that turns strings like "1h 30m",
+      "45s", "2h5s" or "10m 1h" into a number of seconds. Units are h, m and s, in any
+      order, each at most once, with optional spaces. Raise ValueError for anything else,
+      such as "", "5", "1x", "1h 2h" or "h".
+    check:
+      python: |
+        assert parse_duration("1h 30m") == 5400
+        assert parse_duration("45s") == 45
+        assert parse_duration("2h5s") == 7205
+        assert parse_duration("10m 1h") == 4200
+        assert parse_duration(" 3m ") == 180
+        for bad in ["", "5", "1x", "1h 2h", "h", "1h30", "m5"]:
+            try:
+                parse_duration(bad)
+                raise AssertionError(f"no ValueError for {bad!r}")
+            except ValueError:
+                pass
+    reference: |
+      ```python
+      import re
+
+      def parse_duration(text):
+          text = text.strip()
+          parts = re.findall(r"(\d+)\s*([hms])\s*", text)
+          if not text or "".join(f"{n}{u}" for n, u in parts) != re.sub(r"\s+", "", text):
+              raise ValueError(text)
+          units = [u for _, u in parts]
+          if len(units) != len(set(units)):
+              raise ValueError(text)
+          return sum(int(n) * {"h": 3600, "m": 60, "s": 1}[u] for n, u in parts)
+      ```
+
+  - id: pipes
+    level: 5
+    prompt: >-
+      Pipe A fills a tank in 6 hours and pipe B fills it in 4 hours, while drain C empties
+      a full tank in 12 hours. With all three open and the tank empty at the start, how
+      many hours does it take to fill? End with a line "Answer: <number>".
+    check: {number: 3}
+    reference: "1/6 + 1/4 - 1/12 = 1/3 of the tank an hour.\nAnswer: 3"
+
+  - id: compound-interest
+    level: 5
+    prompt: >-
+      $10,000 is invested at 5% a year, compounded yearly. After how many whole years is it
+      first worth more than $20,000? End with a line "Answer: <number>".
+    check: {number: 15}
+    reference: "1.05^14 ≈ 1.980 and 1.05^15 ≈ 2.079.\nAnswer: 15"
+    wrong: ["Answer: 14"]
+
+  - id: meeting-plan
+    level: 5
+    prompt: |
+      Four one-hour meetings, A, B, C and D, must start at 9:00, 10:00, 11:00 and 12:00,
+      one at each time.
+      - A is before C.
+      - B is not at 9:00.
+      - D starts right after B ends.
+      - C is not at 12:00.
+      When does each start? End with JSON mapping each meeting to its start hour, such as
+      {"A": 9, ...}.
+    check: {json: {A: 9, B: 11, C: 10, D: 12}}
+    reference: '{"A": 9, "B": 11, "C": 10, "D": 12}'
+
+  - id: boolean-expression
+    level: 5
+    prompt: >-
+      Write a Python function truth(expr, values) that works out a boolean expression
+      such as "a and (b or not c)" with the variables in the dict values. It has and, or,
+      not, parentheses and variable names; not binds tightest, then and, then or. Don't
+      use eval or exec.
+    check:
+      must_not: ['\beval\(', '\bexec\(']
+      python: |
+        v = {"a": True, "b": False, "c": False}
+        assert truth("a and (b or not c)", v) is True
+        assert truth("a and b or c", v) is False
+        assert truth("not a or not b", v) is True
+        assert truth("not (a and not b) or c", v) is False
+        assert truth("b or c or a and not b", v) is True
+        assert truth("((a))", v) is True
+    reference: |
+      ```python
+      import re
+
+      def truth(expr, values):
+          tokens = re.findall(r"\(|\)|\w+", expr)
+          pos = 0
+
+          def peek():
+              return tokens[pos] if pos < len(tokens) else None
+
+          def take():
+              nonlocal pos
+              pos += 1
+              return tokens[pos - 1]
+
+          def either():
+              value = both()
+              while peek() == "or":
+                  take()
+                  right = both()
+                  value = value or right
+              return value
+
+          def both():
+              value = negation()
+              while peek() == "and":
+                  take()
+                  right = negation()
+                  value = value and right
+              return value
+
+          def negation():
+              if peek() == "not":
+                  take()
+                  return not negation()
+              token = take()
+              if token == "(":
+                  value = either()
+                  take()
+                  return value
+              return bool(values[token])
+
+          return either()
+      ```
+
+  - id: free-slots
+    level: 5
+    prompt: >-
+      Write a Python function free_slots(busy, start, end, length) where busy is a list
+      of (from, to) minutes, from several people's calendars, unsorted and possibly
+      overlapping. Return the list of (from, to) gaps between start and end, in order,
+      in which nobody is busy and that are at least length minutes long.
+    check:
+      python: |
+        busy = [(600, 630), (540, 570), (615, 660), (720, 780), (500, 520)]
+        assert free_slots(busy, 540, 840, 30) == [(570, 600), (660, 720), (780, 840)]
+        assert free_slots(busy, 540, 840, 61) == []
+        assert free_slots([], 0, 100, 10) == [(0, 100)]
+        assert free_slots([(0, 50)], 0, 100, 50) == [(50, 100)]
+        assert free_slots([(10, 20)], 0, 100, 5) == [(0, 10), (20, 100)]
+    reference: |
+      ```python
+      def free_slots(busy, start, end, length):
+          gaps, at = [], start
+          for b_from, b_to in sorted(busy):
+              if b_to <= at:
+                  continue
+              if b_from >= end:
+                  break
+              if b_from - at >= length:
+                  gaps.append((at, b_from))
+              at = max(at, b_to)
+          if end - at >= length:
+              gaps.append((at, end))
+          return gaps
+      ```
+
+  - id: department-averages
+    level: 5
+    prompt: |
+      From this data, give the average salary of each department, rounded to the nearest
+      whole number, as JSON mapping department to average. Ignore people marked "left".
+
+      Ana, Sales, 41000
+      Ben, Sales, 46000, left
+      Cal, Engineering, 72000
+      Dee, Sales, 39500
+      Eve, Engineering, 81000
+      Fay, Support, 33000
+      Gus, Engineering, 64500
+      Hal, Support, 35000, left
+    check: {json: {Sales: 40250, Engineering: 72500, Support: 33000}}
+    reference: '{"Sales": 40250, "Engineering": 72500, "Support": 33000}'
+    wrong: ['{"Sales": 42167, "Engineering": 72500, "Support": 34000}']
+
+  - id: disease-test
+    level: 5
+    prompt: >-
+      1% of people have a disease. A test for it is positive for 99% of people who have it
+      and for 5% of people who don't. If someone tests positive, what is the probability,
+      as a percentage to one decimal place, that they have the disease? End with a line
+      "Answer: <number>".
+    check: {number: 16.7, tolerance: 0.05}
+    reference: "0.0099 / (0.0099 + 0.0495) = 0.1667.\nAnswer: 16.7"
+    wrong: ["Answer: 99"]
+
+  # ── Level 6: olympiad maths, hard algorithms ───────────────────────────────
+  - id: factorial-zeros
+    level: 6
+    prompt: 'How many zeros are at the end of 2026! (2026 factorial)? End with a line "Answer: <number>".'
+    check: {number: 505}
+    reference: "2026/5 = 405, /25 = 81, /125 = 16, /625 = 3: 505.\nAnswer: 505"
+    wrong: ["Answer: 405"]
+
+  - id: digits-of-power
+    level: 6
+    prompt: 'What is the sum of the digits of 2^50? End with a line "Answer: <number>".'
+    check: {number: 76}
+    reference: "2^50 = 1125899906842624, whose digits add up to 76.\nAnswer: 76"
+
+  - id: lattice-paths
+    level: 6
+    prompt: >-
+      Moving only right or up along grid lines, how many shortest paths go from (0, 0) to
+      (6, 6) without passing through the point (3, 3)? End with a line "Answer: <number>".
+    check: {number: 524}
+    reference: "C(12,6) - C(6,3)^2 = 924 - 400 = 524.\nAnswer: 524"
+    wrong: ["Answer: 924"]
+
+  - id: power-mod
+    level: 6
+    prompt: 'What is the remainder when 3^2026 is divided by 1000? End with a line "Answer: <number>".'
+    check: {number: 329}
+    reference: "3^100 ≡ 1 (mod 1000), so 3^2026 ≡ 3^26 ≡ 329.\nAnswer: 329"
+
+  - id: digit-sum-nine
+    level: 6
+    prompt: >-
+      How many positive whole numbers below 10,000 have digits that add up to 9? End with
+      a line "Answer: <number>".
+    check: {number: 220}
+    reference: "Four digits (with leading zeros) summing to 9: C(12, 3) = 220.\nAnswer: 220"
+
+  - id: weekday-2099
+    level: 6
+    prompt: 'What day of the week will 4 July 2099 be? Work it out, then end with a line "Answer: <day>".'
+    check: {must: ['answer\W*saturday']}
+    reference: "...\nAnswer: Saturday"
+    wrong: ["Answer: Friday"]
+
+  - id: regex-match
+    level: 6
+    prompt: >-
+      Write a Python function is_match(text, pattern) that returns whether the whole text
+      matches the pattern, where "." matches any one character and "*" means zero or more
+      of the character (or ".") before it. Don't use the re module.
+    check:
+      must_not: ['\bimport re\b', '\bre\.(?:match|fullmatch|search|compile)']
+      python: |
+        assert is_match("aa", "a") is False
+        assert is_match("aa", "a*") is True
+        assert is_match("ab", ".*") is True
+        assert is_match("aab", "c*a*b") is True
+        assert is_match("mississippi", "mis*is*p*.") is False
+        assert is_match("", "a*b*") is True
+        assert is_match("abcd", "d*") is False
+        assert is_match("aaa", "ab*a*c*a") is True
+    reference: |
+      ```python
+      from functools import lru_cache
+
+      def is_match(text, pattern):
+          @lru_cache(None)
+          def match(i, j):
+              if j == len(pattern):
+                  return i == len(text)
+              first = i < len(text) and pattern[j] in (text[i], ".")
+              if j + 1 < len(pattern) and pattern[j + 1] == "*":
+                  return match(i, j + 2) or (first and match(i + 1, j))
+              return first and match(i + 1, j + 1)
+          return match(0, 0)
+      ```
+
+  - id: shortest-path
+    level: 6
+    prompt: >-
+      Write a Python function shortest_path(graph, start, end) where graph maps each node
+      to a dict of neighbour: distance (non-negative). Return (total distance, list of
+      nodes on the path), or (None, []) if end can't be reached.
+    check:
+      python: |
+        g = {"A": {"B": 4, "C": 1}, "C": {"B": 2, "D": 7}, "B": {"D": 1}, "D": {}}
+        assert shortest_path(g, "A", "D") == (4, ["A", "C", "B", "D"])
+        assert shortest_path(g, "A", "A") == (0, ["A"])
+        assert shortest_path(g, "D", "A") == (None, [])
+        assert shortest_path({"X": {"Y": 0}, "Y": {}}, "X", "Y") == (0, ["X", "Y"])
+    reference: |
+      ```python
+      import heapq
+
+      def shortest_path(graph, start, end):
+          queue = [(0, start, [start])]
+          seen = set()
+          while queue:
+              cost, node, path = heapq.heappop(queue)
+              if node == end:
+                  return cost, path
+              if node in seen:
+                  continue
+              seen.add(node)
+              for nxt, d in graph.get(node, {}).items():
+                  if nxt not in seen:
+                      heapq.heappush(queue, (cost + d, nxt, path + [nxt]))
+          return None, []
+      ```
+
+  - id: weighted-jobs
+    level: 6
+    prompt: >-
+      Write a Python function best_schedule(jobs) where jobs is a list of (start, end,
+      value). Return the largest total value of jobs that don't overlap (a job may start
+      when another ends).
+    check:
+      python: |
+        assert best_schedule([(1, 3, 50), (3, 5, 20), (6, 19, 100), (2, 100, 200), (100, 150, 50)]) == 250
+        assert best_schedule([(1, 2, 5), (2, 3, 5), (1, 3, 9)]) == 10
+        assert best_schedule([(0, 10, 7)]) == 7
+        assert best_schedule([]) == 0
+    reference: |
+      ```python
+      import bisect
+
+      def best_schedule(jobs):
+          jobs = sorted(jobs, key=lambda j: j[1])
+          ends = [j[1] for j in jobs]
+          best = [0]
+          for i, (start, end, value) in enumerate(jobs):
+              k = bisect.bisect_right(ends, start, 0, i)
+              best.append(max(best[-1], best[k] + value))
+          return best[-1]
+      ```
+
+  - id: words-for-numbers
+    level: 6
+    prompt: >-
+      Write a Python function in_words(n) that writes a whole number from 0 to 999,999,999
+      in English words, like in_words(1234567) == "one million two hundred thirty-four
+      thousand five hundred sixty-seven": lowercase, hyphens for 21 to 99, no "and" and no
+      commas.
+    check:
+      python: |
+        assert in_words(0) == "zero"
+        assert in_words(13) == "thirteen"
+        assert in_words(85) == "eighty-five"
+        assert in_words(100) == "one hundred"
+        assert in_words(1005) == "one thousand five"
+        assert in_words(1234567) == "one million two hundred thirty-four thousand five hundred sixty-seven"
+        assert in_words(999999999) == "nine hundred ninety-nine million nine hundred ninety-nine thousand nine hundred ninety-nine"
+        assert in_words(20000000) == "twenty million"
+    max_tokens: 900
+    reference: |
+      ```python
+      ONES = "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen".split()
+      TENS = "_ _ twenty thirty forty fifty sixty seventy eighty ninety".split()
+
+      def _below_thousand(n):
+          words = []
+          if n >= 100:
+              words += [ONES[n // 100], "hundred"]
+              n %= 100
+          if n >= 20:
+              words.append(TENS[n // 10] + (f"-{ONES[n % 10]}" if n % 10 else ""))
+          elif n:
+              words.append(ONES[n])
+          return words
+
+      def in_words(n):
+          if n == 0:
+              return "zero"
+          words = []
+          for size, name in ((10**6, "million"), (10**3, "thousand"), (1, "")):
+              part, n = divmod(n, size)
+              if part:
+                  words += _below_thousand(part) + ([name] if name else [])
+          return " ".join(words)
+      ```
+
+  # ── Level 7: the hardest ───────────────────────────────────────────────────
+  - id: odd-partitions
+    level: 7
+    prompt: >-
+      In how many ways can 50 be written as a sum of odd positive whole numbers, if the
+      order of the parts doesn't matter? End with a line "Answer: <number>".
+    check: {number: 3658}
+    reference: "This equals the number of partitions of 50 into distinct parts, 3658.\nAnswer: 3658"
+
+  - id: binary-strings
+    level: 7
+    prompt: >-
+      How many strings of 20 characters, each 0 or 1, have no two 1s next to each other
+      and no three 0s in a row? End with a line "Answer: <number>".
+    check: {number: 465}
+    reference: "Counting with a recurrence over the last characters gives 465.\nAnswer: 465"
+
+  - id: remainders
+    level: 7
+    prompt: >-
+      Find the smallest positive whole number that leaves remainder 3 when divided by 7,
+      remainder 4 when divided by 9, remainder 5 when divided by 11, and is a multiple of
+      13. End with a line "Answer: <number>".
+    check: {number: 7969}
+    reference: "By the Chinese remainder theorem the solutions are 7969 + 9009k.\nAnswer: 7969"
+
+  - id: rolls-to-ten
+    level: 7
+    prompt: >-
+      A fair six-sided die is rolled repeatedly and the results are added up. What is the
+      expected number of rolls until the total is at least 10? Give it to 3 decimal places,
+      ending with a line "Answer: <number>".
+    check: {number: 3.324, tolerance: 0.0015}
+    reference: "E(s) = 1 + (E(s+1) + ... + E(s+6)) / 6 for s < 10, E = 0 from 10 on, so E(0) ≈ 3.324.\nAnswer: 3.324"
+    wrong: ["Answer: 2.857"]
+
+  - id: houses
+    level: 7
+    prompt: |
+      Four houses stand in a row, numbered 1 to 4 from left to right. Each is a different
+      colour (red, green, blue, white), has a different pet (cat, dog, fish, bird) and a
+      different drink (tea, coffee, milk, water).
+      - The green house is immediately to the right of the red house.
+      - The fish lives in the blue house.
+      - The cat's owner drinks milk.
+      - Coffee is drunk in house 1.
+      - The dog lives next to the white house.
+      - Tea is drunk in the green house.
+      - The bird lives in house 4.
+      - The white house is not next to the blue house.
+      End with JSON: a list of the four houses from left to right, each an object with
+      the keys colour, pet and drink.
+    check:
+      json:
+        - {colour: blue, pet: fish, drink: coffee}
+        - {colour: red, pet: cat, drink: milk}
+        - {colour: green, pet: dog, drink: tea}
+        - {colour: white, pet: bird, drink: water}
+    reference: |
+      [{"colour": "blue", "pet": "fish", "drink": "coffee"},
+       {"colour": "red", "pet": "cat", "drink": "milk"},
+       {"colour": "green", "pet": "dog", "drink": "tea"},
+       {"colour": "white", "pet": "bird", "drink": "water"}]
+
+  - id: spanning-trees
+    level: 7
+    prompt: >-
+      How many spanning trees does the complete bipartite graph K(3,4) have? End with a
+      line "Answer: <number>".
+    check: {number: 432}
+    reference: "K(m,n) has m^(n-1) × n^(m-1) spanning trees: 3^3 × 4^2 = 432.\nAnswer: 432"
+
+  - id: mini-language
+    level: 7
+    prompt: |
+      Write a Python function run(program) for this tiny language. A program is lines of
+      "name = expression", then a last line "return expression". Expressions have whole
+      numbers, variable names, +, -, *, / (whole-number division rounding toward zero),
+      unary minus, parentheses and the usual precedence. Raise NameError for a variable
+      used before it is set. Don't use eval or exec.
+
+      run("x = 7\ny = x * (2 + 3)\nreturn -y / 4 + x") should be -1.
+    check:
+      must_not: ['\beval\(', '\bexec\(']
+      python: |
+        assert run("x = 7\ny = x * (2 + 3)\nreturn -y / 4 + x") == -1
+        assert run("return 2 + 3 * 4") == 14
+        assert run("a = 10\na = a - 3\nreturn a * -(1 + 1)") == -14
+        assert run("return 7 / 2") == 3
+        assert run("return -7 / 2") == -3
+        assert run("n = 2\nreturn (n + 1) * (n - 1)") == 3
+        try:
+            run("return z + 1")
+            raise AssertionError("no NameError")
+        except NameError:
+            pass
+    max_tokens: 1200
+    reference: |
+      ```python
+      import re
+
+      def run(program):
+          env = {}
+          lines = [l.strip() for l in program.strip().splitlines() if l.strip()]
+          for line in lines[:-1]:
+              name, expr = line.split("=", 1)
+              env[name.strip()] = _calc(expr, env)
+          return _calc(lines[-1][len("return"):], env)
+
+      def _calc(expr, env):
+          tokens = re.findall(r"\d+|[A-Za-z_]\w*|[()+\-*/]", expr)
+          pos = 0
+
+          def peek():
+              return tokens[pos] if pos < len(tokens) else None
+
+          def take():
+              nonlocal pos
+              pos += 1
+              return tokens[pos - 1]
+
+          def expression():
+              value = term()
+              while peek() in ("+", "-"):
+                  value = value + term() if take() == "+" else value - term()
+              return value
+
+          def term():
+              value = unary()
+              while peek() in ("*", "/"):
+                  if take() == "*":
+                      value *= unary()
+                  else:
+                      divisor = unary()
+                      q = abs(value) // abs(divisor)
+                      value = q if (value >= 0) == (divisor > 0) else -q
+              return value
+
+          def unary():
+              if peek() == "-":
+                  take()
+                  return -unary()
+              return atom()
+
+          def atom():
+              token = take()
+              if token == "(":
+                  value = expression()
+                  take()
+                  return value
+              if token.isdigit():
+                  return int(token)
+              if token not in env:
+                  raise NameError(token)
+              return env[token]
+
+          return expression()
+      ```
+
+  - id: skyline
+    level: 7
+    prompt: >-
+      Write a Python function skyline(buildings) where buildings is a list of (left, right,
+      height). Return the skyline as a list of [x, height] key points: each x where the
+      outline's height changes, with the new height, from left to right, ending with
+      height 0 at the right edge. Neighbouring points must have different heights.
+    check:
+      python: |
+        assert skyline([(2, 9, 10), (3, 7, 15), (5, 12, 12), (15, 20, 10), (19, 24, 8)]) == [
+            [2, 10], [3, 15], [7, 12], [12, 0], [15, 10], [20, 8], [24, 0]]
+        assert skyline([(0, 2, 3), (2, 5, 3)]) == [[0, 3], [5, 0]]
+        assert skyline([(1, 5, 4), (1, 5, 6)]) == [[1, 6], [5, 0]]
+        assert skyline([]) == []
+    max_tokens: 1000
+    reference: |
+      ```python
+      import heapq
+
+      def skyline(buildings):
+          events = sorted({x for l, r, h in buildings for x in (l, r)})
+          by_left = sorted(buildings)
+          heap, points, i = [], [], 0
+          for x in events:
+              while i < len(by_left) and by_left[i][0] <= x:
+                  l, r, h = by_left[i]
+                  heapq.heappush(heap, (-h, r))
+                  i += 1
+              while heap and heap[0][1] <= x:
+                  heapq.heappop(heap)
+              height = -heap[0][0] if heap else 0
+              if not points or points[-1][1] != height:
+                  points.append([x, height])
+          return points
+      ```

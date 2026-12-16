@@ -1004,6 +1004,115 @@ EOF
   done
 }
 
+# Measuring each tier's level on this machine (gateway/calibration.py), run in the gateway
+CALIBRATE_PY='
+import json, os, sys, time, urllib.error, urllib.request
+sub, args = sys.argv[1], sys.argv[2:]
+key = os.environ.get("PEAG_API_KEYS", "").split(",")[0].strip()
+def call(method, path, body=None):
+    request = urllib.request.Request(
+        "http://localhost:8000" + path, method=method, data=json.dumps(body).encode() if body is not None else None,
+        headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"})
+    try:
+        with urllib.request.urlopen(request, timeout=60) as reply:
+            return json.load(reply)
+    except urllib.error.HTTPError as e:
+        detail = json.load(e).get("detail", "")
+        if e.code == 409:
+            return None
+        sys.exit("Error: " + str(detail))
+def tally(levels):
+    return "  ".join("{}: {}/{}".format(l, t["passed"], t["passed"] + t["failed"]) for l, t in sorted(levels.items(), key=lambda kv: int(kv[0])))
+def table(status):
+    if status["state"] == "never":
+        print("No calibration yet. Start one with: peag calibrate")
+        return
+    print("Calibration {}, cases version {}. A level counts once {:.0%} of its cases are right,".format(
+        status["state"], status["version"], status["pass_share"]))
+    print("along with every level below it. Right/asked, by level of the cases:")
+    print()
+    print("{:<10} {:<20} {:>6} {:>8}   {}".format("TIER", "MODEL", "LEVEL", "MEASURED", "BY LEVEL"))
+    for t in status["tiers"]:
+        measured = "-" if t["level"] is None else str(t["level"])
+        print("{:<10} {:<20} {:>6} {:>8}   {}".format(t["tier"], t["model"], t["level_before"], measured, tally(t["levels"])))
+        if t["error"]:
+            print("           stopped: " + t["error"])
+if sub == "run":
+    fresh = "--fresh" in args
+    tiers = [a for a in args if a != "--fresh"]
+    started = call("POST", "/v1/calibrate", {"tiers": tiers, "fresh": fresh})
+    print("Following the calibration that is already running." if started is None else
+          "Calibrating {}. Each tier answers the cases level by level, so this takes".format(", ".join(t["tier"] for t in started["tiers"])))
+    if started is not None:
+        print("minutes for small models and longer for big ones on a CPU.")
+    print("It runs in the gateway: Ctrl-C stops watching, not the run (peag calibrate stop does).")
+    print()
+    shown = {}
+    while True:
+        status = call("GET", "/v1/calibrate")
+        for t in status["tiers"]:
+            line = "  {}: {}".format(t["tier"], tally(t["levels"]) or "waiting")
+            if t["now"]:
+                line += "  (now: {})".format(t["now"])
+            elif t["level"] is not None:
+                line += "  -> level {}".format(t["level"])
+            if t["levels"] and shown.get(t["tier"]) != line:
+                print(line, flush=True)
+                shown[t["tier"]] = line
+        if status["state"] != "running":
+            break
+        time.sleep(float(os.environ.get("PEAG_POLL_SECONDS", 5)))
+    print()
+    table(status)
+elif sub == "status":
+    table(call("GET", "/v1/calibrate"))
+elif sub == "failures":
+    status = call("GET", "/v1/calibrate?replies=true")
+    for t in status.get("tiers", []):
+        if args and t["tier"] not in args:
+            continue
+        for f in sorted(t.get("failures", []), key=lambda f: f["level"]):
+            print("== {} failed {} (level {}): {}".format(t["tier"], f["id"], f["level"], f["why"]))
+            print(f["reply"].strip())
+            print()
+elif sub == "stop":
+    table(call("DELETE", "/v1/calibrate"))
+elif sub == "levels":
+    status = call("GET", "/v1/calibrate")
+    for t in status.get("tiers", []):
+        if t["level"] and not t["error"] and t["level"] != t["level_before"]:
+            print(t["tier"], t["level"])
+'
+
+calibrate() {
+  local sub=run levels tier level answer=""
+  case "${1:-}" in
+    status|failures|stop) sub="$1"; shift ;;
+    -h|--help|help) die "Usage: peag calibrate [--fresh] [tier...] | status | failures [tier...] | stop" ;;
+  esac
+  in_gateway python -c "$CALIBRATE_PY" "$sub" "$@" || return
+  [ "$sub" = run ] || [ "$sub" = stop ] || return 0
+  levels=$(in_gateway python -c "$CALIBRATE_PY" levels)
+  [ -n "$levels" ] || return 0
+  echo ""
+  echo "Measured levels that differ from the tiers' levels now:"
+  echo "$levels" | while read -r tier level; do echo "  $tier: $level"; done
+  if [ -n "${PEAG_YES:-}" ]; then
+    answer=y
+  elif ( : </dev/tty ) 2>/dev/null; then
+    read -r -p "Set them? peag-auto then sends requests by them. [y/N] " answer </dev/tty || answer=""
+  fi
+  case "$answer" in
+    y|Y|yes|YES)
+      echo "$levels" | while read -r tier level; do
+        kubectl patch modelconfig "$tier" -n $NS --type=merge -p "{\"spec\":{\"level\":$level}}" >/dev/null
+        echo "Set $tier to level $level"
+      done
+      ;;
+    *) echo "Not set. To set one: kubectl patch modelconfig <tier> -n $NS --type=merge -p '{\"spec\":{\"level\":<level>}}'" ;;
+  esac
+}
+
 # What peag-auto learned from escalations (gateway/learning.py), asked of the gateway
 learned() {
   local sub="${1:-show}"
@@ -1103,6 +1212,10 @@ case "$1" in
   learned)
     learned "$2"
     ;;
+  calibrate)
+    shift
+    calibrate "$@"
+    ;;
   urls)
     IP=$(node_ip)
     echo "Open WebUI:    http://$IP:30000"
@@ -1132,6 +1245,8 @@ case "$1" in
     echo "  peag docs                             List the documents agents can read"
     echo "  peag docs add <file>...               Add documents (txt, md, csv, pdf, json, yaml, html)"
     echo "  peag docs remove <name>...            Remove documents"
+    echo "  peag calibrate [tier...]              Measure each tier's level on this machine, and set it"
+    echo "  peag calibrate status | failures | stop"
     echo "  peag learned                          What peag-auto learned from wrong answers"
     echo "  peag learned cases                    Escalated prompts, as cases for the routing tests"
     echo "  peag learned forget                   Forget it; the router alone decides again"
