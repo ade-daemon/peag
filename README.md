@@ -107,7 +107,7 @@ The installer sets up two tiers:
 | Tier | Default | Other choices in the installer |
 |------|---------|--------------------------------|
 | fast | Qwen2.5 1.5B (level 2) | Gemma2 2B, Llama 3.2 3B, Phi-3 Mini, SmolLM2, TinyLlama |
-| smart | Llama 3.1 8B (level 4; Llama 3.2 3B, level 3, on CPU-only machines under 16GB) | Qwen2.5 7B, Mistral 7B, DeepSeek-R1 7B, Qwen2.5-Coder 7B, Gemma2 9B, Llama 3.1 70B |
+| smart | Llama 3.1 8B (level 4; Llama 3.2 3B, also level 4, on CPU-only machines under 16GB) | Qwen2.5 7B, Mistral 7B, DeepSeek-R1 7B, Qwen2.5-Coder 7B, Gemma2 9B, Llama 3.1 70B |
 
 Add more, as many as the machine has memory and disk for. Any model from the
 [Ollama library](https://ollama.com/library) works:

@@ -1,13 +1,14 @@
 # What peag-auto should choose: prompts and conversations, each with the lowest level
 # of model that answers it well. tests/test_routing.py scores the router against them.
 #
-# Levels, by what a model of that size can be trusted with:
-#   1  ~0.5B (qwen2.5:0.5b)     greetings, thanks, yes/no, copying and reformatting text
-#   2  ~1.5B (qwen2.5:1.5b)     common facts, definitions, one-step sums, short rewrites,
-#                               labelling or pulling one thing out of a short text
-#   3  ~3B   (llama3.2:3b)      everyday explanations and advice, short emails and stories,
+# Levels, by what a model can be trusted with. Models in brackets were measured at that
+# level (tests/levels); the sizes are a guess for the rest:
+#   1  the very smallest        greetings, thanks, yes/no, copying and reformatting text
+#   2  (qwen2.5:0.5b,           common facts, definitions, one-step sums, short rewrites,
+#       qwen2.5:1.5b)           labelling or pulling one thing out of a short text
+#   3  ~3B                      everyday explanations and advice, short emails and stories,
 #                               simple code snippets and queries, summaries of short texts
-#   4  ~8B   (llama3.1:8b)      real code and debugging, word problems and standard proofs,
+#   4  (llama3.2:3b), ~8B       real code and debugging, word problems and standard proofs,
 #                               analysis with trade-offs, structured extraction, longer writing
 #   5  ~14B  (qwen2.5:14b)      harder code (concurrency, parsers), logic puzzles, expert
 #                               review of contracts or finances, multi-constraint plans

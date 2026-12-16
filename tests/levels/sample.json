@@ -1,0 +1,656 @@
+[
+ {
+  "id": "cases#1",
+  "level": 1,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Thanks, that's all."
+   }
+  ]
+ },
+ {
+  "id": "cases#4",
+  "level": 1,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Reply with just OK."
+   }
+  ]
+ },
+ {
+  "id": "cases#8",
+  "level": 1,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Repeat after me: the meeting is at 3pm"
+   }
+  ]
+ },
+ {
+  "id": "cases#12",
+  "level": 1,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Say \"test\" if you're working"
+   }
+  ]
+ },
+ {
+  "id": "cases#16",
+  "level": 1,
+  "messages": [
+   {
+    "role": "user",
+    "content": "How are you today?"
+   }
+  ]
+ },
+ {
+  "id": "cases#20",
+  "level": 1,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Translate \"yes\" into Spanish"
+   }
+  ]
+ },
+ {
+  "id": "cases#24",
+  "level": 1,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Is it true that 5 is an odd number?"
+   }
+  ]
+ },
+ {
+  "id": "cases#27",
+  "level": 2,
+  "messages": [
+   {
+    "role": "user",
+    "content": "What is photosynthesis? One sentence please."
+   }
+  ]
+ },
+ {
+  "id": "cases#32",
+  "level": 2,
+  "messages": [
+   {
+    "role": "user",
+    "content": "What does CPU stand for?"
+   }
+  ]
+ },
+ {
+  "id": "cases#37",
+  "level": 2,
+  "messages": [
+   {
+    "role": "user",
+    "content": "What is the plural of \"mouse\"?"
+   }
+  ]
+ },
+ {
+  "id": "cases#42",
+  "level": 2,
+  "messages": [
+   {
+    "role": "user",
+    "content": "List the days of the week in German"
+   }
+  ]
+ },
+ {
+  "id": "cases#48",
+  "level": 2,
+  "messages": [
+   {
+    "role": "user",
+    "content": "How many legs does a spider have?"
+   }
+  ]
+ },
+ {
+  "id": "cases#53",
+  "level": 2,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Turn this into a question: \"The store opens at nine.\""
+   }
+  ]
+ },
+ {
+  "id": "cases#58",
+  "level": 2,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Who painted the Mona Lisa?"
+   }
+  ]
+ },
+ {
+  "id": "cases#63",
+  "level": 3,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Give me a watering schedule for common houseplants"
+   }
+  ]
+ },
+ {
+  "id": "cases#69",
+  "level": 3,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Explain what inflation is and why it happens"
+   }
+  ]
+ },
+ {
+  "id": "cases#76",
+  "level": 3,
+  "messages": [
+   {
+    "role": "user",
+    "content": "How does a refrigerator keep food cold?"
+   }
+  ]
+ },
+ {
+  "id": "cases#83",
+  "level": 3,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Translate into Spanish: \"Our office will be closed on Monday. Please send urgent requests to the support address. We will reply on Tuesday.\""
+   }
+  ]
+ },
+ {
+  "id": "cases#90",
+  "level": 3,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Give me 10 interview questions for a customer service role"
+   }
+  ]
+ },
+ {
+  "id": "cases#97",
+  "level": 3,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Write a thank-you note to my daughter's teacher"
+   }
+  ]
+ },
+ {
+  "id": "cases#206",
+  "level": 3,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Write the start of a story about a lighthouse keeper"
+   },
+   {
+    "role": "assistant",
+    "content": "The lamp had not failed in forty years, until the night the stranger came..."
+   },
+   {
+    "role": "user",
+    "content": "continue"
+   }
+  ]
+ },
+ {
+  "id": "cases#105",
+  "level": 4,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Prove that the square root of 2 is irrational"
+   }
+  ]
+ },
+ {
+  "id": "cases#112",
+  "level": 4,
+  "messages": [
+   {
+    "role": "user",
+    "content": "A bat and a ball cost $1.10 in total. The bat costs $1.00 more than the ball. How much does the ball cost?"
+   }
+  ]
+ },
+ {
+  "id": "cases#119",
+  "level": 4,
+  "messages": [
+   {
+    "role": "user",
+    "content": "My React component throws \"TypeError: Cannot read properties of undefined (reading 'map')\":\nfunction List({ data }) { return <ul>{data.items.map(i => <li>{i}</li>)}</ul> }\nIt works after the page has loaded for a while. Why, and how do I fix it?\n"
+   }
+  ]
+ },
+ {
+  "id": "cases#126",
+  "level": 4,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Make a marketing plan for a small coffee shop that is starting to sell online"
+   }
+  ]
+ },
+ {
+  "id": "cases#133",
+  "level": 4,
+  "messages": [
+   {
+    "role": "user",
+    "content": "A farmer has 17 sheep. All but 9 run away. How many are left?"
+   }
+  ]
+ },
+ {
+  "id": "cases#140",
+  "level": 4,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Implement Dijkstra's algorithm with a priority queue in Python, and explain why it fails with negative weights"
+   }
+  ]
+ },
+ {
+  "id": "cases#214",
+  "level": 4,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Review this function: def avg(xs): return sum(xs) / len(xs)"
+   },
+   {
+    "role": "assistant",
+    "content": "It fails on an empty list with ZeroDivisionError."
+   },
+   {
+    "role": "user",
+    "content": "rewrite it with that fix"
+   }
+  ]
+ },
+ {
+  "id": "cases#147",
+  "level": 5,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Design a rate limiter for an API with per-user quotas that works across several servers behind a load balancer"
+   }
+  ]
+ },
+ {
+  "id": "cases#153",
+  "level": 5,
+  "messages": [
+   {
+    "role": "user",
+    "content": "This query takes 30 seconds on 20 million rows. How do I make it fast?\nSELECT c.name, COUNT(*) FROM orders o JOIN customers c ON c.id = o.customer_id\nWHERE date_trunc('month', o.created_at) = '2026-01-01' AND o.status <> 'cancelled'\nGROUP BY c.name ORDER BY 2 DESC LIMIT 10;\n"
+   }
+  ]
+ },
+ {
+  "id": "cases#160",
+  "level": 5,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Write a 1500-word short story with three timelines that converge in the last scene"
+   }
+  ]
+ },
+ {
+  "id": "cases#166",
+  "level": 5,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Explain the CAP theorem precisely, and why \"pick two\" is a misleading summary"
+   }
+  ]
+ },
+ {
+  "id": "cases#170",
+  "level": 6,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Write the front end of a compiler for a small typed language: lexer, parser and type checker, in Python"
+   }
+  ]
+ },
+ {
+  "id": "cases#175",
+  "level": 6,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Derive the Black-Scholes formula for a European call and explain each of the Greeks"
+   }
+  ]
+ },
+ {
+  "id": "cases#180",
+  "level": 6,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Prove that every planar graph can be coloured with five colours"
+   }
+  ]
+ },
+ {
+  "id": "cases#186",
+  "level": 7,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Write a 5,000-word design document for a usage-based billing system: metering, proration, invoicing, taxes in several countries and revenue recognition"
+   }
+  ]
+ },
+ {
+  "id": "cases#193",
+  "level": 7,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Prove that the Ackermann function is total but not primitive recursive"
+   }
+  ]
+ },
+ {
+  "id": "held out#3",
+  "level": 1,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Just reply 'received' please"
+   }
+  ]
+ },
+ {
+  "id": "held out#9",
+  "level": 1,
+  "messages": [
+   {
+    "role": "user",
+    "content": "What is 3 times 4?"
+   }
+  ]
+ },
+ {
+  "id": "held out#15",
+  "level": 1,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Nice one \ud83d\udc4d"
+   }
+  ]
+ },
+ {
+  "id": "held out#18",
+  "level": 2,
+  "messages": [
+   {
+    "role": "user",
+    "content": "How many continents are there?"
+   }
+  ]
+ },
+ {
+  "id": "held out#23",
+  "level": 2,
+  "messages": [
+   {
+    "role": "user",
+    "content": "What's 15% of 80?"
+   }
+  ]
+ },
+ {
+  "id": "held out#29",
+  "level": 2,
+  "messages": [
+   {
+    "role": "user",
+    "content": "What's the email address in this text? 'Contact jo.bello@example.org for details.'"
+   }
+  ]
+ },
+ {
+  "id": "held out#34",
+  "level": 3,
+  "messages": [
+   {
+    "role": "user",
+    "content": "What are some tips for sleeping better?"
+   }
+  ]
+ },
+ {
+  "id": "held out#39",
+  "level": 3,
+  "messages": [
+   {
+    "role": "user",
+    "content": "What's the difference between weather and climate?"
+   }
+  ]
+ },
+ {
+  "id": "held out#45",
+  "level": 3,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Suggest a theme for our office end-of-year party"
+   }
+  ]
+ },
+ {
+  "id": "held out#50",
+  "level": 4,
+  "messages": [
+   {
+    "role": "user",
+    "content": "A train leaves at 9:15 travelling at 80 km/h. Another leaves the same station at 10:00 at 100 km/h on the same track. When does the second catch up?"
+   }
+  ]
+ },
+ {
+  "id": "held out#55",
+  "level": 4,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Refactor this to avoid the nested loops: for a in xs:\n    for b in ys:\n        if a == b:\n            out.append(a)"
+   }
+  ]
+ },
+ {
+  "id": "held out#61",
+  "level": 4,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Why does this SQL return duplicates? SELECT c.name, o.total FROM customers c JOIN orders o ON c.id = o.customer_id JOIN payments p ON p.order_id = o.id"
+   }
+  ]
+ },
+ {
+  "id": "held out#68",
+  "level": 5,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Plan a three-day offsite for 40 people with a \u00a315,000 budget, two vegetarian-only meals, no travel over 2 hours from Leeds, and a half-day workshop each day"
+   }
+  ]
+ },
+ {
+  "id": "held out#76",
+  "level": 5,
+  "messages": [
+   {
+    "role": "user",
+    "content": "A bat and a ball cost \u00a31.10. The bat costs \u00a31 more than the ball. Three of these sets and two extra balls cost how much? Explain each step."
+   }
+  ]
+ },
+ {
+  "id": "held out#88",
+  "level": 6,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Explain how to make a Kubernetes cluster multi-tenant safely: isolation, network policy, resource limits, secrets, and what still leaks between tenants"
+   }
+  ]
+ },
+ {
+  "id": "held out#103",
+  "level": 7,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Write the full legal and technical analysis of whether a large language model's training on copyrighted books is fair use in the US and lawful under EU text-and-data-mining exceptions, with case law"
+   }
+  ]
+ },
+ {
+  "id": "cases#198",
+  "level": 4,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Why does my Python dictionary lookup raise KeyError for a key I can see when I print the dict?"
+   },
+   {
+    "role": "assistant",
+    "content": "It is probably a different key: check for extra spaces or a different type, such as 1 versus '1'."
+   },
+   {
+    "role": "user",
+    "content": "and why is that?"
+   }
+  ]
+ },
+ {
+  "id": "cases#202",
+  "level": 2,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Hi!"
+   },
+   {
+    "role": "assistant",
+    "content": "Hello! How can I help?"
+   },
+   {
+    "role": "user",
+    "content": "What's the capital of Japan?"
+   }
+  ]
+ },
+ {
+  "id": "cases#208",
+  "level": 2,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Explain photosynthesis"
+   },
+   {
+    "role": "assistant",
+    "content": "Photosynthesis is the process by which plants use light to turn water and carbon dioxide into sugar..."
+   },
+   {
+    "role": "user",
+    "content": "explain it like I'm five"
+   }
+  ]
+ },
+ {
+  "id": "cases#212",
+  "level": 3,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Translate \"the meeting has moved to Friday at 10\" into French"
+   },
+   {
+    "role": "assistant",
+    "content": "La r\u00e9union a \u00e9t\u00e9 d\u00e9plac\u00e9e \u00e0 vendredi \u00e0 10 heures."
+   },
+   {
+    "role": "user",
+    "content": "now in German"
+   }
+  ]
+ },
+ {
+  "id": "held out#111",
+  "level": 1,
+  "messages": [
+   {
+    "role": "user",
+    "content": "Write a Python function to merge two sorted lists"
+   },
+   {
+    "role": "assistant",
+    "content": "def merge(a, b): ..."
+   },
+   {
+    "role": "user",
+    "content": "Perfect, thanks!"
+   }
+  ]
+ },
+ {
+  "id": "held out#114",
+  "level": 5,
+  "messages": [
+   {
+    "role": "user",
+    "content": "I'm designing a job queue in Go"
+   },
+   {
+    "role": "assistant",
+    "content": "Sounds good \u2014 what are the requirements?"
+   },
+   {
+    "role": "user",
+    "content": "Exactly-once processing across 5 workers, retries with backoff, and no job lost if a worker crashes mid-task. How should I build it?"
+   }
+  ]
+ }
+]

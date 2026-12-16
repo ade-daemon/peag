@@ -101,7 +101,7 @@ def test_a_new_install_puts_the_tiers_on_the_ladder(choose):
 
 @pytest.mark.parametrize("fast, smart, levels", [
     ("6", "", ["1", "4"]),                         # tinyllama
-    ("3", "7", ["3", "3"]),                        # llama3.2:3b for both
+    ("3", "7", ["4", "4"]),                        # llama3.2:3b for both, measured at 4 (tests/levels)
     ("some-model:9b", "other:1b", ["2", "4"]),     # not in the catalogue: the tier's default
 ])
 def test_each_model_gets_its_level(choose, fast, smart, levels):

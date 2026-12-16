@@ -79,7 +79,7 @@ ask() {
 FAST_OPTIONS=(
   "qwen2.5:1.5b|Qwen2.5 1.5B|1.0|2|Quick and multilingual"
   "gemma2:2b|Gemma2 2B|1.6|2|Google's compact model"
-  "llama3.2:3b|Llama 3.2 3B|2.0|3|Better answers, a little slower"
+  "llama3.2:3b|Llama 3.2 3B|2.0|4|Better answers, a little slower"
   "phi3:mini|Phi-3 Mini 3.8B|2.2|3|Strong reasoning for its size"
   "smollm2:1.7b|SmolLM2 1.7B|1.8|2|Tiny but capable"
   "tinyllama|TinyLlama 1.1B|0.6|1|Fastest, basic Q&A only"
@@ -91,7 +91,7 @@ SMART_OPTIONS=(
   "deepseek-r1:7b|DeepSeek-R1 7B|4.7|4|Step-by-step reasoning"
   "qwen2.5-coder:7b|Qwen2.5-Coder 7B|4.7|4|Code specialist"
   "gemma2:9b|Gemma2 9B|5.4|4|Google's larger model"
-  "llama3.2:3b|Llama 3.2 3B|2.0|3|Light: for CPU-only or 8GB machines"
+  "llama3.2:3b|Llama 3.2 3B|2.0|4|Light: for CPU-only or 8GB machines"
   "llama3.1:70b|Llama 3.1 70B|43|7|Near-frontier quality (48GB+ GPU)"
 )
 # The level of a model that isn't in the catalogue, by tier
